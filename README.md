@@ -76,13 +76,13 @@ skills and sessions. This fork builds on [Adam Chmara's herdr-chat](https://gith
 Start Herdr once before installing. On **macOS**, **Linux** or **Windows with Git Bash**:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/main/install.sh | sh -s -- --app
+curl -fsSL https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/refs/heads/main/install.sh | sh -s -- --app
 ```
 
 Or from **Windows PowerShell** (requires Git for Windows):
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/main/install.ps1).Content))
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/refs/heads/main/install.ps1).Content))
 ```
 
 Both download the same release, verify its checksum, install the mods, bind ⌘I

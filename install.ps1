@@ -24,7 +24,7 @@ $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('herdr-chat-ui-' + [guid]::
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     $script = Join-Path $temp 'install.sh'
-    Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/main/install.sh' -OutFile $script
+    Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/refs/heads/main/install.sh' -OutFile $script
     & $gitBash ($script -replace '\\', '/') @forward
     if ($LASTEXITCODE -ne 0) { throw "Chat UI install failed (exit $LASTEXITCODE)." }
 } finally {
