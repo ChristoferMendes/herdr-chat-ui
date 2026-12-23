@@ -91,12 +91,42 @@ export function menuBase(src: string): Base {
   return { ok: true, files: { "menu-base.js": HEADER("mods/menu/main.js") + src } };
 }
 
+// Keep the shipped + menu (Terminal, new spaces, worktrees, numeric picks).
+// Only its supported local agents launch chats. An unknown shape is left alone.
+const START_AGENT = /const startAgent = agent => run\("tab\.new", \{ space: space\?\.id, argv: agent\.run \}\);/g;
+const NEW_MENU = /openOverlay\(\{ mod: "new-menu",/g;
+export function chatNewMenu(files: Shipped): Base {
+  const src = files["main.js"] ?? "";
+  if ([...src.matchAll(START_AGENT)].length !== 1) return { ok: false, why: "new-menu's Start an agent action has changed" };
+  const patch = `const chatProviders = new Map([["pi", "pi"], ["claude", "claude"], ["claude-code", "claude"], ["codex", "codex"], ["agy", "agy"], ["antigravity", "agy"], ["omp", "omp"], ["oh-my-pi", "omp"], ["devin", "devin"]]);
+    const startAgent = agent => {
+      const id = !space?.machine && chatProviders.get(agent.key);
+      if (id) run("new-chat." + id);
+      else run("tab.new", { space: space?.id, argv: agent.run });
+    };`;
+  return withMain(files, "new-menu", src.replace(START_AGENT, patch));
+}
+
+export function chatTabs(shipped: string, files: Shipped): Base {
+  const src = files["main.js"] ?? "";
+  if ([...src.matchAll(NEW_MENU)].length !== 1) return { ok: false, why: `${shipped}'s + menu has changed` };
+  return withMain(files, shipped, src.replace(NEW_MENU, 'openOverlay({ mod: "chat-new-menu",'));
+}
+
+function withMain(files: Shipped, shipped: string, src: string): Base {
+  const extras = Object.fromEntries(Object.entries(files).filter(([f]) => f.endsWith(".js")));
+  return { ok: true, files: { ...extras, "main.js": HEADER(`mods/${shipped}/main.js`) + src } };
+}
+
 const main = (check: (src: string) => Base) => (files: Shipped) => (files["main.js"] === undefined ? { ok: false as const, why: "no main.js" } : check(files["main.js"]));
 
 export const BASES = [
   { mod: "chat-agents", shipped: "agents", rules: true, check: main(agentsBase) },
   { mod: "chat-side", shipped: "sheet-side", rules: true, check: sideBase, since: "0.1.19" },
   { mod: "chat-menu", shipped: "menu", rules: false, check: main(menuBase) },
+  { mod: "chat-new-menu", shipped: "new-menu", rules: false, check: chatNewMenu },
+  { mod: "chat-sheet-tabs", shipped: "sheet-tabs", rules: false, check: (files: Shipped) => chatTabs("sheet-tabs", files), requires: "chat-new-menu", since: "0.1.19" },
+  { mod: "chat-tabs", shipped: "tabs", rules: false, check: (files: Shipped) => chatTabs("tabs", files), requires: "chat-new-menu" },
 ] as const;
 
 // The shipped mod's .js and mod.json files (what Herdr writes; no jsconfig or d.ts).
@@ -112,6 +142,10 @@ export function writeBases(shippedDir: string, stageDir: string, rules = RULES):
   const out: Record<string, string> = {};
   const started = BASES.some((b) => existsSync(join(shippedDir, b.shipped, "main.js")));
   for (const b of BASES) {
+    if ("requires" in b && out[b.requires] !== "ok") {
+      out[b.mod] = `absent: ${b.requires} isn't available`;
+      continue;
+    }
     const src = join(shippedDir, b.shipped);
     if (!existsSync(join(src, "main.js"))) {
       out[b.mod] = started && "since" in b ? `absent: this Herdr has no mods/${b.shipped} (Herdr ${b.since}+)` : `no ${join(src, "main.js")} (start the app once, so it writes its own mods)`;

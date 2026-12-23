@@ -85,12 +85,14 @@ async function openChat(provider) {
   // A focused layout block or window terminal (pane null) isn't the space's; Herdr's own mods tell it the same way.
   const [what, machine] = f?.pane === null ? ["This terminal", machineOf(f.terminal)] : ["This space", space?.machine ?? null];
   if (machine) throw new Error(`${what} is on ${machine}: chats run on this computer only.`);
-  return openChatTab(provider, f?.cwd || space?.folder);
+  const terminal = panes().find((p) => p.pane === f?.pane && p.terminal);
+  return openChatTab(provider, f?.cwd || space?.folder, space?.id, terminal?.pane);
 }
 
-async function openChatTab(provider, cwd, space) {
+async function openChatTab(provider, cwd, space, returnPane) {
   const chat = `c-${hexId(8)}`;
-  run("tab.new", { name: provider, mod: "chat", ...(space ? { space } : {}), props: { chat, provider, ...(cwd ? { cwd } : {}) } });
+  run("tab.new", { name: provider, mod: "chat", ...(space ? { space } : {}),
+    props: { chat, provider, ...(cwd ? { cwd } : {}), ...(returnPane ? { returnPane } : {}) } });
   await rememberLast(provider);
 }
 
@@ -360,8 +362,8 @@ function focusRestoredShell(command, cx) {
     const deadline = Date.now() + 4000;
     while (Date.now() < deadline) {
       const active = focused();
-      if (active?.tab !== tab || active.pane !== pane) return; // the user moved on
-      if (panes().some((p) => p.tab === tab && p.pane === pane && p.terminal === terminal)) {
+      if ((active?.tab && active.tab !== tab) || (active?.pane && active.pane !== pane)) return; // the user moved on
+      if (active?.tab === tab && panes().some((p) => p.tab === tab && p.pane === pane && p.terminal === terminal)) {
         run("pane.focus", { pane });
         return;
       }
@@ -398,7 +400,7 @@ class Commands {
           else if (c === "exit-focused") {
             const active = focused();
             const pane = active?.pane && panes().find((p) => p.pane === active.pane && p.tab === active.tab && p.mod === "chat");
-            if (pane && !active.terminal) run(`chat.exit-focused:${pane.pane}`);
+            if (pane) run(`chat.exit-focused:${pane.pane}`);
           }
           else if (c.startsWith("focus-shell:")) focusRestoredShell(c, cx);
           else if (c.startsWith("shell:") || c.startsWith("shell-live:")) await openFromShell(c);

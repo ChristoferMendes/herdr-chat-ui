@@ -1,1 +1,6 @@
-{ "place": "none", "title": "Chat", "focusable": true }
+{
+  "place": "none",
+  "title": "Chat",
+  "focusable": true,
+  "palette": [{ "title": "Return from chat to terminal", "command": "chat.exit-focused" }]
+}

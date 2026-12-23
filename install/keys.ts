@@ -34,7 +34,7 @@ export const ACTION: Record<Name, string> = { open: "mod.open:new-chat", pi: "ne
 export const TITLE: Record<Name, string> = { open: "New chat", pi: "Pi chat", claude: "Claude Code chat", codex: "Codex chat", agy: "Antigravity chat", omp: "omp chat", devin: "Devin chat", continue: "Continue as chat" };
 
 export type Own = { [chord: string]: { action: string; was: string | null } };
-export type Record2 = { version: 2; global: Own };
+export type Record2 = { version: 2; global: Own; chat?: Own; chatAdded?: boolean };
 
 export function defaults(platform: string): { open: string; fallback: string | null } {
   return platform === "darwin" ? { open: "cmd-i", fallback: "cmd-j a" } : { open: "ctrl-alt-shift-p", fallback: null };
@@ -132,6 +132,32 @@ function editKeys(path: string, edit: (doc: Json) => void): boolean {
 
 const readJson = (f: string): Json => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return null; } };
 
+const CHAT_SECTION = "mod:chat";
+const EXIT_KEY = "ctrl-d";
+const EXIT_ACTION = "chat.exit-focused";
+const includesExitKey = (v: unknown) => v === EXIT_KEY || Array.isArray(v) && v.includes(EXIT_KEY);
+
+function unbindExit(doc: Json, rec: Json): string[] {
+  const section = doc[CHAT_SECTION];
+  if (!section || Array.isArray(section) || typeof section !== "object") return [];
+  const undone = restore(section, rec?.chat ?? {});
+  if (rec?.chatAdded && !Object.keys(section).length) delete doc[CHAT_SECTION];
+  return undone;
+}
+
+// Herdr dispatches this even if the composer doesn't have keyboard focus.
+// Keep the binding scoped to the chat: terminal Ctrl+D remains EOF.
+export function bindExit(doc: Json, rec: Json, prefs: Json): Pick<Record2, "chat" | "chatAdded"> {
+  unbindExit(doc, rec);
+  if (prefs?.exitChat !== undefined && !includesExitKey(prefs.exitChat)) return {};
+  if (Object.entries(prefs ?? {}).some(([name, value]) => name !== "exitChat" && includesExitKey(value))) return {};
+  const existing = doc[CHAT_SECTION];
+  if (existing !== undefined && (!existing || Array.isArray(existing) || typeof existing !== "object")) return {};
+  if (existing?.[EXIT_KEY] !== undefined) return {}; // user's own binding, including command objects
+  (doc[CHAT_SECTION] ??= {})[EXIT_KEY] = EXIT_ACTION;
+  return { chat: { [EXIT_KEY]: { action: EXIT_ACTION, was: null } }, chatAdded: existing === undefined };
+}
+
 export function install(home: string, o: { direct: boolean; platform: string }): string[] {
   const state = join(home, "data", "herdr-chat");
   const recFile = join(state, "install.json");
@@ -142,8 +168,12 @@ export function install(home: string, o: { direct: boolean; platform: string }):
   lines.push(...errors.map((e) => `data/herdr-chat/keys.json: ${e}`));
   let plan: Plan = { own: {}, lines: [], bound: {} };
   const rec = readJson(recFile);
-  editKeys(join(home, "keys.json"), (doc) => { plan = apply(doc, rec, { prefs, platform: o.platform, direct: o.direct }); });
-  writeFileSync(recFile, JSON.stringify({ version: 2, global: plan.own } satisfies Record2, null, 2) + "\n");
+  let chat: Pick<Record2, "chat" | "chatAdded"> = {};
+  editKeys(join(home, "keys.json"), (doc) => {
+    plan = apply(doc, rec, { prefs, platform: o.platform, direct: o.direct });
+    chat = bindExit(doc, rec, mine ?? {});
+  });
+  writeFileSync(recFile, JSON.stringify({ version: 2, global: plan.own, ...chat } satisfies Record2, null, 2) + "\n");
   return [...lines, ...plan.lines, `=${summary(plan.bound, o.platform)}`];
 }
 
@@ -151,7 +181,9 @@ export function uninstall(home: string): string[] {
   const recFile = join(home, "data", "herdr-chat", "install.json");
   const rec = readJson(recFile);
   let undone: string[] = [];
-  if (existsSync(join(home, "keys.json"))) editKeys(join(home, "keys.json"), (doc) => { undone = restore(doc.global ?? {}, owned(rec)); });
+  if (existsSync(join(home, "keys.json"))) editKeys(join(home, "keys.json"), (doc) => {
+    undone = [...restore(doc.global ?? {}, owned(rec)), ...unbindExit(doc, rec)];
+  });
   rmSync(recFile, { force: true });
   return [undone.length ? `keys: ${undone.join(", ")} back to what they were` : "keys: nothing of ours in keys.json"];
 }

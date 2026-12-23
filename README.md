@@ -108,8 +108,10 @@ installers against the same Herdr home.
 
 ## Quick start
 
-1. **Open a chat.** ⌘I, then **P**i, **C**laude Code or Code**X**. It opens
-   in a new tab, in the focused terminal's folder.
+1. **Open a chat.** Choose a supported local agent from **+** in the tab bar.
+   It opens in Chat UI, in a new tab, without starting the agent's terminal UI.
+   You can also use ⌘I (Ctrl+Alt+Shift+P on Windows/Linux) or **New agent chat**
+   in the command palette. The **Terminal** entry in **+** still opens a shell.
 2. **Talk to it.** Enter sends. `@` finds files; paste or drop an image to
    attach it. While it works, Enter steers and ⌥Enter queues; Esc stops.
 3. **Pick a model or effort.** Click the chips under the composer, or
@@ -129,6 +131,7 @@ installers against the same Herdr home.
 | ⇧⌘M / ⇧⌘T / ⇧⌘A | chat | Model, effort, permission-mode picker |
 | ⇧Tab | composer | Next permission mode (next thinking level for Pi) |
 | ⌥⌘T | chat | `/tui` |
+| Ctrl+D (⌃D on macOS) | chat | Return to the terminal. If a run or draft is present, press again to confirm. |
 | ⇧⌘R | chat | Resume another session |
 | ⇧⌘N | chat | A new chat with the same agent, same folder |
 
@@ -176,11 +179,16 @@ or send the draft to remove it. An image pasted just before a reload can only be
 restored once its attachment file exists; the text is stored on each edit.
 
 Optional layout header: set `pane.header.content.mod` to `personal-chat-pane` in
-**your own** layout for a compact chat-aware pane header. On PowerShell, optionally
-dot-source `data/herdr-chat/Enable-ShellChat.ps1` from your Herdr home in `$PROFILE`
-to open a chat when you type a bare agent name inside a local Herdr shell. Commands
-with flags still run the CLI. Ctrl+D in a chat restores the original shell (see
-[the key config](herdr-app/mods/chat/KEYS.md)). The installer never edits your profile.
+**your own** layout for a compact chat-aware pane header. If you also want typing
+`pi`, `claude`, or another bare agent name in a local Herdr shell to switch that
+pane to chat, source `data/herdr-chat/Enable-ShellChat.sh` from your Herdr home in
+`~/.zshrc` or `~/.bashrc`. On PowerShell, dot-source `data/herdr-chat/Enable-ShellChat.ps1`
+in `$PROFILE`. Commands with flags still run the CLI. Ctrl+D restores the same
+shell. The installer never edits your profile.
+
+Run the full installer (not `--mods-only`) after an upgrade to enable the **+**
+menu and the chat-scoped Ctrl+D binding. The **+** integration uses the shipped
+Herdr tab bars as a base and leaves custom tab bars alone.
 
 ## Limitations
 

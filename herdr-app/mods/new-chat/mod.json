@@ -1,1 +1,7 @@
-{ "place": "none", "title": "New chat", "focusable": true, "overlay": { "kind": "dialog", "width": 300 } }
+{
+  "place": "none",
+  "title": "New chat",
+  "focusable": true,
+  "overlay": { "kind": "dialog", "width": 300 },
+  "palette": [{ "title": "New agent chat", "command": "mod.open", "args": { "name": "new-chat" }, "words": "pi claude codex agy antigravity omp devin" }]
+}

@@ -49,7 +49,7 @@ for (const f of readdirSync(join(ROOT, "install")).filter((f) => f.endsWith(".ts
 const shipped = (src) => !/(^|[\\/])(\.[^\\/]*|gpui-kit\.d\.ts|herdr\.d\.ts|jsconfig\.json)$/.test(src);
 for (const p of ["bin", "herdr-app/mods", "extension"]) cpSync(join(ROOT, p), join(tree, p), { recursive: true, filter: shipped });
 for (const f of ["install.sh", "install.ps1", "LICENSE", "README.md", "CHANGELOG.md"]) if (existsSync(join(ROOT, f))) cpSync(join(ROOT, f), join(tree, f));
-for (const f of ["app.sh", "Enable-ShellChat.ps1"]) cpSync(join(ROOT, "install", f), join(tree, "install", f));
+for (const f of ["app.sh", "Enable-ShellChat.ps1", "Enable-ShellChat.sh"]) cpSync(join(ROOT, "install", f), join(tree, "install", f));
 const release = {
   name: pkg.name, version, private: true, type: "module", description: pkg.description, license: pkg.license,
   repository: pkg.repository, homepage: pkg.homepage, engines: { node: `>=${NODE_MIN}` }, herdr: pkg.herdr,

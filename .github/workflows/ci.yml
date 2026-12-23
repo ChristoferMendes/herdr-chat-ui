@@ -38,7 +38,7 @@ jobs:
         run: |
           for f in herdr-app/mods/*/*.js; do node --check "$f"; done
           sh -n install.sh
-          bash -n install/app.sh tests/box/scenes/draft-reload.sh
+          for f in install/app.sh install/Enable-ShellChat.sh tests/box/scenes/{draft-reload,launch-and-return}.sh; do bash -n "$f"; done
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./install.ps1 --help
@@ -48,7 +48,9 @@ jobs:
           for tree in dist/herdr-chat-*/; do
             test -f "$tree/install.ps1"
             test -f "$tree/install/Enable-ShellChat.ps1"
+            test -f "$tree/install/Enable-ShellChat.sh"
             test -f "$tree/bin/terminal-pane.mjs"
+            test -f "$tree/bin/shell-chat.mjs"
             node "$tree/host/main.js" build
           done
       - if: runner.os == 'macOS'

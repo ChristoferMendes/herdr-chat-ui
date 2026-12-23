@@ -119,6 +119,7 @@ export default class HerdrChat extends View {
     this.homeDir = home();
     this.prefs = loadPrefs();
     this.shellReturn = p.shellReturn ?? null;
+    this.returnPane = p.returnPane ?? null;
     const origin = this.shellReturn;
     this.pendingShellFolder = Number.isFinite(origin?.probeAt) && !this.cwd ? origin : null;
     this.place = origin && panes().some((x) => x.pane === origin.pane && x.mod === MOD)
@@ -383,13 +384,15 @@ export default class HerdrChat extends View {
   // can type at once. It keeps out when the window isn't active, another pane of
   // the tab has the focus, or a hand-off or the editor has the keyboard.
   focusOnShow(cx) {
-    const me = this.myPane();
-    const shown = Boolean(me) && focused()?.tab === me.tab;
-    const entered = shown && !this.wasShown;
-    this.wasShown = shown;
-    if (!entered || this.peekMode) return;
-    const ours = () => Boolean(appWindow()?.active) && this.myPane()?.pane === focused()?.pane
+    // A tab can appear while the + menu is still handing keyboard focus
+    // back to Herdr. Wait for our pane to own it, not just to be visible.
+    const ours = () => Boolean(appWindow()?.active && this.myPane()?.pane)
+      && this.myPane()?.pane === focused()?.pane
       && !this.handoff && !this.editorTerm && this.store.state.phase !== "handoff";
+    const selected = ours();
+    const entered = selected && !this.wasSelected;
+    this.wasSelected = selected;
+    if (!entered || this.peekMode) return;
     cx.spawn(async (cx) => {
       if (ours()) this.focusInput();
       this.refocus(cx, () => ours() && !this.composer.focused);
@@ -2212,7 +2215,8 @@ export default class HerdrChat extends View {
       const target = c.includes(":") ? c.slice("exit-focused:".length) : selected?.pane;
       // Keyboard focus can belong to the window instead of the composer.
       // Never close another chat or a shell when the selection changes.
-      if (target && selected?.pane === target && !selected.terminal && !this.peekMode
+      const isChat = panes().some((p) => p.pane === target && p.tab === selected?.tab && p.mod === MOD);
+      if (target && selected?.pane === target && isChat && !this.peekMode
         && target === (this.myPane()?.pane ?? this.shellReturn?.pane)) this.returnToShell(cx);
       return;
     }
@@ -2247,9 +2251,15 @@ export default class HerdrChat extends View {
     const s = this.store.state;
     const pending = this.working() || s.dialog || s.queue?.steering?.length || s.queue?.followUp?.length
       || this.composer.value.trim() || this.composer.chips.length;
-    if (pending && Date.now() - (this.exitAsked ?? 0) > 2500) {
-      this.exitAsked = Date.now();
-      return this.flash("This chat has work or a draft. Press Ctrl+D again to close it.", cx);
+    if (pending) {
+      const now = Date.now();
+      const elapsed = now - (this.exitAsked ?? 0);
+      if (elapsed < 160) return; // the composer and pane can both see one keypress
+      if (elapsed > 2500) {
+        this.exitAsked = now;
+        const key = keyHint("exitChat");
+        return this.flash(`This chat has work or a draft. ${key ? `Press ${key} again` : "Repeat Return to terminal"} to close it.`, cx);
+      }
     }
     this.leavingChat = true;
     cx.spawn(async (cx) => {
@@ -2280,7 +2290,10 @@ export default class HerdrChat extends View {
         const peer = peers.find((n) => n.content?.terminal && n.content.terminal !== host);
         const previous = tab?.filter((t) => t.id !== place.tab).map((t) => ({ tab: t.id, pane: leaves(t.root).find((n) => n.content?.terminal)?.id }))
           .filter((t) => t.pane);
-        if (peer) run("pane.focus", { pane: peer.id });
+        const origin = peers.find((n) => n.id === this.returnPane && n.content?.terminal && n.content.terminal !== host)
+          ?? tab?.flatMap((t) => leaves(t.root)).find((n) => n.id === this.returnPane && n.content?.terminal);
+        if (origin) run("pane.focus", { pane: origin.id });
+        else if (peer) run("pane.focus", { pane: peer.id });
         else if (previous?.length) {
           const before = tab.slice(0, tab.findIndex((t) => t.id === place.tab)).map((t) => t.id);
           const target = [...previous].reverse().find((t) => before.includes(t.tab)) ?? previous[0];

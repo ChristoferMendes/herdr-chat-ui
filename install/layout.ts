@@ -37,6 +37,8 @@ const SLOTS = [
 ] as const;
 const ours = (c: Json) => SLOTS.some((s) => c?.mod === s.mod);
 export const MENU_MOD = "chat-menu";
+const TAB_MODS = [["sheet-tabs", "chat-sheet-tabs"], ["tabs", "chat-tabs"]] as const;
+type ChatTabs = Partial<Record<(typeof TAB_MODS)[number][1], boolean>>;
 export const COMMANDS = { id: "new-chat-commands", edge: "bottom", align: "start", content: { mod: "new-chat", props: { role: "commands" } } };
 const isCommands = (f: Json) => f?.id === COMMANDS.id && f?.content?.mod === "new-chat" && f?.content?.props?.role === "commands";
 
@@ -50,6 +52,7 @@ export type Patched = {
   menuWas?: string | null;
   /** The layout had no `floating` list before (uninstall then takes the empty list out). */
   floatingAdded?: boolean;
+  tabsChanged?: boolean;
 };
 
 function walk(n: Json, fn: (n: Json) => void): void {
@@ -59,7 +62,7 @@ function walk(n: Json, fn: (n: Json) => void): void {
 }
 
 /** Pure: point the agents slot and terminal_menu at ours; another plugin's only with `take`. `menuWas`: terminal_menu before (null: unset). */
-export function patchLayout(layout: Json, want: { agents: boolean; side?: boolean; menu: boolean; commands?: boolean; take?: { agents?: boolean; menu?: boolean } }): Patched {
+export function patchLayout(layout: Json, want: { agents: boolean; side?: boolean; menu: boolean; commands?: boolean; tabs?: ChatTabs; take?: { agents?: boolean; menu?: boolean } }): Patched {
   const out: Patched = { agents: "skipped", menu: "skipped", commands: "skipped" };
   const wanted = SLOTS.filter((s) => (s.want === "agents" ? want.agents : want.side));
   if (wanted.length) {
@@ -109,6 +112,10 @@ export function patchLayout(layout: Json, want: { agents: boolean; side?: boolea
       out.commands = "changed";
     }
   }
+  if (want.commands && want.tabs) walk(layout, (n) => {
+    const slot = TAB_MODS.find(([builtin, chat]) => n.content?.mod === builtin && want.tabs?.[chat]);
+    if (slot) { n.content.mod = slot[1]; out.tabsChanged = true; }
+  });
   return out;
 }
 
@@ -121,6 +128,8 @@ export function restoreLayout(layout: Json, menuWas?: string | null, floatingAdd
       n.content = c.props.replaces;
       changed = true;
     }
+    const slot = TAB_MODS.find(([, chat]) => n.content?.mod === chat);
+    if (slot) { n.content.mod = slot[0]; changed = true; }
   });
   if (layout.terminal_menu === MENU_MOD) {
     if (menuWas) layout.terminal_menu = menuWas;
@@ -184,7 +193,7 @@ function editJson(path: string, edit: (v: Json) => boolean): boolean {
 type InstallRecord = { layouts: { [name: string]: { menuWas?: string | null; floatingAdded?: boolean } } };
 const readRecord = (f: string): InstallRecord => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return { layouts: {} }; } };
 
-export function install(home: string, o: { app: string | null; agents: boolean; side?: boolean; menu: boolean; commands?: boolean; take?: { agents?: boolean; menu?: boolean }; record: string }): string[] {
+export function install(home: string, o: { app: string | null; agents: boolean; side?: boolean; menu: boolean; commands?: boolean; tabs?: ChatTabs; take?: { agents?: boolean; menu?: boolean }; record: string }): string[] {
   const say: string[] = [];
   const shipped = shippedLayouts(home);
   const shown = shownLayout(home, o.app);
@@ -203,12 +212,12 @@ export function install(home: string, o: { app: string | null; agents: boolean; 
     say.push(`layout: cloned ${target.clone} as ${name}, your personal layout from now on (Herdr's own layouts can't be edited)`);
   } else {
     name = target.edit;
-    if (name !== shown) say.push(`layout: ${shown} is Herdr's own: editing your copy ${name} (switch to it to see sub-agent chats)`);
+    if (name !== shown) say.push(`layout: ${shown} is Herdr's own: editing your copy ${name}`);
   }
   let r: Patched = { agents: "skipped", menu: "skipped", commands: "skipped" };
   editJson(join(home, "layouts", `${name}.json`), (l) => {
-    r = patchLayout(l, { agents: o.agents, side: o.side ?? true, menu: o.menu, commands: o.commands ?? true, take: o.take });
-    return r.agents === "changed" || r.menu === "changed" || r.commands === "changed";
+    r = patchLayout(l, { agents: o.agents, side: o.side ?? true, menu: o.menu, commands: o.commands ?? true, tabs: o.tabs, take: o.take });
+    return r.agents === "changed" || r.menu === "changed" || r.commands === "changed" || r.tabsChanged === true;
   });
   if (r.menu === "changed" || r.commands === "changed") {
     const rec = readRecord(o.record);
@@ -219,6 +228,13 @@ export function install(home: string, o: { app: string | null; agents: boolean; 
       ...(r.commands === "changed" ? { floatingAdded: r.floatingAdded ?? false } : {}),
     };
     writeFileSync(o.record, JSON.stringify(rec, null, 2) + "\n");
+  }
+  if ("edit" in target && name !== shown) {
+    try {
+      if (!o.app) throw new Error("herdr-app not available");
+      execFileSync(o.app, ["do", "layout.switch", "--name", name], { timeout: 5000, stdio: "ignore", env: { ...process.env, HERDR_APP_HOME: home } });
+      say.push(`layout: switched to your copy ${name}`);
+    } catch { say.push(`layout: switch to ${name} to use the chat integration`); }
   }
   const giveBack = (holder?: string) => (holder ? `was ${holder}'s: uninstall gives it back` : "");
   const agents = {
@@ -236,6 +252,7 @@ export function install(home: string, o: { app: string | null; agents: boolean; 
   }[r.menu];
   const commands = { changed: "new-chat's keys work (a new-chat copy in its floating list)", already: "new-chat's keys already work", skipped: "" }[r.commands];
   say.push(`layout ${name}: ${agents}; ${menu}${commands ? `; ${commands}` : ""}`);
+  if (r.tabsChanged) say.push(`layout ${name}: the + menu starts supported local agents as chats`);
   if (r.agents === "taken") say.push(`layout ${name}: the agents block shows ${r.agentsHolder} (another plugin's): left to it, so a chat sub-agent's row opens Herdr's peek, not the chat. To take it: ./install.sh --take-agents-slot (uninstall gives it back)`);
   if (r.menu === "taken") say.push(`layout ${name}: terminal_menu is ${r.menuHolder} (another plugin's): left to it, so right-click has no Open as chat or Continue as chat. To take it: ./install.sh --take-menu (uninstall gives it back)`);
   return say;
@@ -263,7 +280,7 @@ if (import.meta.main) {
   }
   const record = value("--record") ?? join(home, "data", "herdr-chat", "install-layout.json");
   try {
-    const lines = cmd === "install" ? install(home, { app: value("--app"), agents: !flag("--no-agents"), side: !flag("--no-side"), menu: !flag("--no-menu"), commands: !flag("--no-commands"), take: { agents: flag("--take-agents-slot"), menu: flag("--take-menu") }, record }) : uninstall(home, record);
+    const lines = cmd === "install" ? install(home, { app: value("--app"), agents: !flag("--no-agents"), side: !flag("--no-side"), menu: !flag("--no-menu"), commands: !flag("--no-commands"), tabs: { "chat-sheet-tabs": flag("--chat-sheet-tabs"), "chat-tabs": flag("--chat-tabs") }, take: { agents: flag("--take-agents-slot"), menu: flag("--take-menu") }, record }) : uninstall(home, record);
     for (const l of lines) process.stdout.write(`herdr-chat: ${l}\n`);
   } catch (e) {
     process.stderr.write(`herdr-chat: layout: ${e instanceof Error ? e.message : e}\n`);

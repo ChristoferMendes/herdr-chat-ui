@@ -20,7 +20,8 @@ const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 async function rpc(method, params, at = null) {
   const req = JSON.stringify({ jsonrpc: "2.0", id: 2, method, params });
   const wait = at ? `perl -MTime::HiRes=time,sleep -e '$d = $ARGV[0] - time; sleep($d) if $d > 0' ${(at / 1000).toFixed(3)}; ` : "";
-  const r = PLATFORM.win ? await winRpc(req, at) : await exec("/bin/sh", ["-c", `{ printf '%s\\n' ${q(HELLO)}; ${wait}printf '%s\\n' ${q(req)}; } | hc connect`]);
+  const cfg = await readConfig();
+  const r = PLATFORM.win ? await winRpc(cfg, req, at) : await exec("/bin/sh", ["-c", `{ printf '%s\\n' ${q(HELLO)}; ${wait}printf '%s\\n' ${q(req)}; } | ${q(cfg.hc || "hc")} connect`]);
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `hc connect: exit ${r.code}`);
   const res = r.stdout.trim().split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((x) => x?.id === 2);
   if (!res) throw new Error(`${method}: no answer`);
@@ -31,8 +32,7 @@ async function rpc(method, params, at = null) {
 // Windows: no sh to pipe into hc connect, and the document can outgrow a command line (32 767 characters):
 // the lines go in a file, which the host's core-rpc (bin/herdr-chat-host.mjs) sends and then deletes. A node that
 // never started leaves it: deleted here then (hideHost retries).
-async function winRpc(req, at) {
-  const cfg = await readConfig();
+async function winRpc(cfg, req, at) {
   const dir = `${stateDir()}/rpc`;
   await fs.mkdir(dir, { recursive: true });
   const file = `${dir}/${hexId(16)}.jsonl`;

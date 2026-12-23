@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.2](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.2)
+
+- The **+** menu in standard Herdr layouts opens supported local agents in Chat UI. Terminal, remote agents and worktree actions keep their usual behavior.
+- Install a chat-only Ctrl+D binding and return to the terminal that opened the chat when possible.
+- Add optional Bash and Zsh integration that keeps the original shell available when a bare agent command opens a chat.
+
 ## [0.9.1](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.1)
 
 - Include the PowerShell scripts in release archives and fix Windows installs with `XDG_DATA_HOME` set to a drive-letter path.

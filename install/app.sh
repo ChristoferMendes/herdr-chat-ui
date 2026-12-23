@@ -87,6 +87,7 @@ TPL_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 [ -z "$WIN" ] || [ -n "${XDG_CONFIG_HOME:-}" ] || TPL_DIR="$(cygpath -u "$APPDATA")/herdr-core/templates"
 TPL_MARK="installed-by: herdr-chat"
 PROVIDERS="pi claude codex agy omp devin"
+SHELL_HELPERS=(bin/terminal-pane.mjs bin/shell-chat.mjs install/Enable-ShellChat.ps1 install/Enable-ShellChat.sh)
 while [ $# -gt 0 ]; do
   case "$1" in
     --uninstall) UNINSTALL=1 ;;
@@ -124,16 +125,18 @@ if [ "$UNINSTALL" = 1 ]; then
   done
   ext="$PI_DIR/extensions/herdr-chat-lock.ts"
   if [ -f "$ext" ] && cmp -s "$ext" "$ROOT/extension/herdr-chat-lock.ts"; then rm -f "$ext"; say "removed $ext"; fi
-  for source in "$ROOT/bin/terminal-pane.mjs" "$ROOT/install/Enable-ShellChat.ps1"; do
+  for source in "${SHELL_HELPERS[@]}"; do
     dest="$STATE/$(basename "$source")"
-    if [ -f "$dest" ] && cmp -s "$source" "$dest"; then rm -f "$dest"; fi
+    if [ -f "$dest" ] && cmp -s "$ROOT/$source" "$dest"; then rm -f "$dest"; fi
   done
   say "uninstalled (open chats keep running until their tabs close; chat records stay in $STATE)"
   exit 0
 fi
 
 # --- requirements ------------------------------------------------------------------
-[ -f "$ROOT/bin/terminal-pane.mjs" ] && [ -f "$ROOT/install/Enable-ShellChat.ps1" ] || die "shell integration files missing; use a complete Chat UI release or checkout"
+for source in "${SHELL_HELPERS[@]}"; do
+  [ -f "$ROOT/$source" ] || die "$source is missing; use a complete Chat UI release or checkout"
+done
 command -v hc >/dev/null || die "hc (herdr-core) not on PATH"
 NODE="$(command -v node || true)"; [ -n "$NODE" ] || die "node not on PATH"
 # A clone runs TypeScript and needs import.meta.main. Releases bundle to JS.
@@ -210,7 +213,7 @@ for m in "${MODS[@]}"; do
 done
 
 mkdir -p "$STATE"
-cp "$ROOT/bin/terminal-pane.mjs" "$ROOT/install/Enable-ShellChat.ps1" "$STATE/"
+for source in "${SHELL_HELPERS[@]}"; do cp "$ROOT/$source" "$STATE/"; done
 [ "$MODS_ONLY" = 0 ] || exit 0
 
 # --- layout: a chat sub-agent's click opens the chat; new-chat's commands -------------
@@ -222,6 +225,8 @@ if [ "$LAYOUT" = 1 ]; then
   has_mod chat-agents || args+=(--no-agents)
   has_mod chat-side || args+=(--no-side)
   has_mod chat-menu || args+=(--no-menu)
+  if has_mod chat-sheet-tabs; then args+=(--chat-sheet-tabs); fi
+  if has_mod chat-tabs; then args+=(--chat-tabs); fi
   if out=$("$NODE" "$ROOT/install/layout.$EXT" install "$APP_HOME" --app "$APP" "${args[@]+"${args[@]}"}" "${TAKE[@]+"${TAKE[@]}"}"); then
     printf '%s\n' "$out"
     case "$out" in *"new-chat's keys"*) DIRECT=1 ;; esac

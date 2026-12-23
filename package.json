@@ -1,6 +1,6 @@
 {
   "name": "herdr-chat-ui",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "private": true,
   "type": "module",
   "description": "Native chat for Pi, Claude Code, Codex, Antigravity, omp and Devin in Herdr",

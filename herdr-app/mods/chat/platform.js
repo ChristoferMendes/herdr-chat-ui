@@ -6,7 +6,7 @@ import os from "os";
 import { firstKeystroke } from "./chord.js";
 
 // The app's runtime says "macos" (not Node's "darwin").
-const mac = os.platform() === "macos";
+const mac = ["macos", "darwin"].includes(os.platform());
 
 // GPUI's text fields' Ctrl editing keys off macOS (gpui-kit crates/base/src/input/base/state.rs).
 // On macOS the defaults use none of the fields' ⌘ keys, and a chord you bind there wins, as it always has.

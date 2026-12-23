@@ -10,7 +10,11 @@ import { piModelEffortLevels } from "../host/providers/pi/adapter.ts";
 import { codexWindows } from "../extension/herdr-chat-quota.ts";
 import { QuotaRefresh } from "../extension/quota-refresh.ts";
 import { deploy } from "../install/deploy.ts";
+import { bindExit } from "../install/keys.ts";
+import { patchLayout, restoreLayout } from "../install/layout.ts";
+import { chatNewMenu, chatTabs } from "../install/mods.ts";
 import { switchPane } from "../bin/terminal-pane.mjs";
+import { shellCommand } from "../bin/shell-chat.mjs";
 
 const storage = () => {
   const data = new Map();
@@ -120,6 +124,52 @@ test("deploy replaces mod code in place but leaves Herdr-generated and personal 
   deploy(source, target);
   assert.equal(await readFile(join(target, "main.js"), "utf8"), "new");
   assert.equal(await readFile(join(target, "jsconfig.json"), "utf8"), "generated");
+});
+
+test("Ctrl+D is a chat-only install binding, can be disabled, and never overrides a user's binding", () => {
+  const keys = { global: {}, terminal: { "ctrl-d": "terminal" } };
+  const original = structuredClone(keys);
+  const record = bindExit(keys, {}, {});
+  assert.equal(keys["mod:chat"]["ctrl-d"], "chat.exit-focused");
+  assert.deepEqual(keys.global, original.global);
+  assert.deepEqual(keys.terminal, original.terminal);
+  bindExit(keys, record, { exitChat: null });
+  assert.deepEqual(keys, original);
+  keys["mod:chat"] = { "ctrl-d": { command: "pane.focus", args: { pane: "p-example" } } };
+  const custom = structuredClone(keys);
+  assert.deepEqual(bindExit(keys, {}, {}), {});
+  assert.deepEqual(keys, custom);
+});
+
+test("install enables direct chat in supported shipped tab bars, leaves custom tabs and undoes the changes", () => {
+  const layout = { type: "row", children: ["sheet-tabs", "tabs", "my-tabs"].map((mod) => ({ content: { mod, props: { keep: true } } })) };
+  const original = structuredClone(layout);
+  const r = patchLayout(layout, { agents: false, menu: false, commands: true, tabs: { "chat-sheet-tabs": true } });
+  assert.equal(r.tabsChanged, true);
+  assert.deepEqual(layout.children.map((x) => x.content.mod), ["chat-sheet-tabs", "tabs", "my-tabs"]);
+  assert.equal(restoreLayout(layout, undefined, r.floatingAdded), true);
+  assert.deepEqual(layout, original);
+  assert.equal(chatTabs("tabs", { "main.js": "// newer tabs" }).ok, false);
+  const source = 'const startAgent = agent => run("tab.new", { space: space?.id, argv: agent.run });';
+  const menu = chatNewMenu({ "main.js": source });
+  assert.equal(menu.ok, true);
+  const call = new Function("space", "run", "agent", `${menu.files["main.js"]}\nstartAgent(agent);`);
+  const pi = { key: "pi", run: ["pi"] };
+  const cli = { key: "else", run: ["something"] };
+  const results = [];
+  const run = (...args) => results.push(args);
+  call({ id: "local" }, run, pi);
+  call({ id: "remote", machine: "remote" }, run, pi);
+  call({ id: "local" }, run, cli);
+  assert.deepEqual(results, [["new-chat.pi"], ["tab.new", { space: "remote", argv: pi.run }], ["tab.new", { space: "local", argv: cli.run }]]);
+});
+
+test("shell launch requires a local terminal and controller, and keeps the encoded cwd", () => {
+  const status = { floats: { "new-chat-commands": {} } };
+  const cwd = join(tmpdir(), "project A: café");
+  assert.equal(shellCommand("pi", "t12", cwd, status), `new-chat.shell-live:pi:t12:${encodeURIComponent(cwd)}`);
+  assert.equal(shellCommand("pi", "remote/t12", cwd, status), null);
+  assert.equal(shellCommand("pi", "t12", cwd, {}), null);
 });
 
 test("in-place shell handoff keeps the pane and Windows cwd, and returns to the same shell", () => {
