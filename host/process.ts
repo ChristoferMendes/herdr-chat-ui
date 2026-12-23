@@ -3,13 +3,14 @@
 // One backend, chosen once by platform.ts IS_WIN: callers never ask which OS it is.
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess, ExecFileOptions, ExecFileSyncOptions, SpawnOptions } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { IS_WIN } from "./platform.ts";
 import { splitCommandLine, winKillTree, winProcesses, winProcessesAsync, winResolveCommand, type WinProc } from "./winproc.ts";
 
 /**
  * A process from the table (processTable). program: the program's path (`ps` comm; Windows: its executable);
- * script: the first argument after it, for an interpreter's script. `ps` has no argv, only one line of it, so a
- * script path with a space is cut there. Windows has no process groups: pgid and tpgid are 0.
+ * script: the first argument after it, for an interpreter's script. Linux has procfs argv, Windows has
+ * the command line, and macOS ps may cut a script path with spaces. Windows has no process groups.
  */
 export type Proc = { pid: number; ppid: number; pgid: number; tpgid: number; program: string; script: string };
 /** A process's command line, as arguments (`ps` splits at spaces; Windows as its C runtime does). */
@@ -81,11 +82,17 @@ const posix: Backend = {
     for (const l of comms.split("\n")) {
       const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+) (.*)$/.exec(l);
       if (!m) continue;
-      const pid = Number(m[1]), program = m[5]!.trim();
-      // A program that set its title (`process.title = "pi"`) has it as both comm and args.
+      const pid = Number(m[1]), comm = m[5]!.trim();
+      // Linux's comm may be a thread name (e.g. Node's "MainThread").
+      // Procfs keeps argv boundaries for symlinks and script paths with spaces.
+      let argv: string[] | undefined;
+      if (process.platform === "linux") {
+        try { argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"); } catch { /* exited or not readable */ }
+      }
       const line = args.get(pid) ?? "";
-      const rest = line.startsWith(program) ? line.slice(program.length) : line.replace(/^\S+/, "");
-      out.push({ pid, ppid: Number(m[2]), pgid: Number(m[3]), tpgid: Number(m[4]), program, script: rest.trim().split(/\s+/)[0] ?? "" });
+      const rest = line.startsWith(comm) ? line.slice(comm.length) : line.replace(/^\S+/, "");
+      out.push({ pid, ppid: Number(m[2]), pgid: Number(m[3]), tpgid: Number(m[4]), program: argv?.[0] || comm,
+        script: argv?.[1] ?? rest.trim().split(/\s+/)[0] ?? "" });
     }
     return out;
   },

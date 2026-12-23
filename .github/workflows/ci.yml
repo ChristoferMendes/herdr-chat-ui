@@ -1,5 +1,6 @@
 name: ci
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -42,8 +43,14 @@ jobs:
         shell: pwsh
         run: ./install.ps1 --help
       - run: npm run build
-      - name: Smoke the built host
-        run: node dist/herdr-chat-*/host/main.js build
+      - name: Smoke the release bundle
+        run: |
+          for tree in dist/herdr-chat-*/; do
+            test -f "$tree/install.ps1"
+            test -f "$tree/install/Enable-ShellChat.ps1"
+            test -f "$tree/bin/terminal-pane.mjs"
+            node "$tree/host/main.js" build
+          done
       - if: runner.os == 'macOS'
         name: Smoke and test release on its minimum Node version
         run: |

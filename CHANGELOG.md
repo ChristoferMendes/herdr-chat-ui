@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.1](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.1)
+
+- Include the PowerShell scripts in release archives and fix Windows installs with `XDG_DATA_HOME` set to a drive-letter path.
+- Fix detection of Linux agent processes launched from paths containing spaces.
+
 ## [0.9.0](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.0)
 
 - First Herdr Chat UI release, based on herdr-chat.

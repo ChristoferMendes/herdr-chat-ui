@@ -36,6 +36,9 @@ say() { echo "herdr-chat: $*"; }
 # symlink does (Git Bash's ln -s copies the folder instead). It goes with cmd's rmdir, which
 # takes the junction and leaves its target: rm -rf could follow it.
 win=; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) win=1 ;; esac
+# PowerShell may set XDG_DATA_HOME to a drive-letter path. GNU tar treats
+# `C:/...` as a remote tar archive unless the path is in Git Bash notation.
+[ -z "$win" ] || base=$(cygpath -u "$base")
 # cmd's arguments as given (no MSYS path conversion, so /c and /J stay switches), and no stdin: under
 # `curl | sh` the script itself is stdin, which an interactive cmd would read.
 wcmd() { MSYS2_ARG_CONV_EXCL='*' cmd /d /c "$@" </dev/null >/dev/null; }

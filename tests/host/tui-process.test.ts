@@ -117,7 +117,8 @@ test("tui-session --terminal: the agent its terminal's command started, in the t
   assert.match(ask("two", fg.sh, s).error ?? "", /2 Pi processes under the terminal's command \(pids \d+, \d+\): not sure which is the TUI, so none is stopped/);
 
   // job: a Pi in a job of its own (job control: a background or stopped job) isn't the TUI on screen.
-  s = `set -m; ${node} ${q(titled)} & wait`;
+  // dash (/bin/sh on Linux) won't enable job control without a PTY; use bash.
+  s = `exec /bin/bash -c ${q(`set -m; ${node} ${q(titled)} & wait`)}`;
   fg = await terminal(s, 1);
   assert.match(ask("job", fg.sh, s).error ?? "", /no Pi process in the terminal \(its foreground is \/bin\/sh, and none runs under it\)/);
 
@@ -163,7 +164,7 @@ test("tui-busy: once the agent is gone, what its terminal's command went on to r
 
   // idle: the shell, after `exec`, at its prompt with a helper in a job of its own (as `zsh -i` starts its rc's
   // `… &`); and a Pi that left a child behind (reparented, no longer the shell's).
-  s = `${node} ${q(leaver)}; exec /bin/sh -c 'set -m; /bin/sleep 600 & echo "$! helper" >> "$TUC_PIDS"; echo > "$TUC_PIDS.helper"; wait'`;
+  s = `${node} ${q(leaver)}; exec /bin/bash -c 'set -m; /bin/sleep 600 & echo "$! helper" >> "$TUC_PIDS"; echo > "$TUC_PIDS.helper"; wait'`;
   fg = await stop("idle", s, 2);
   for (let i = 0; i < 100 && !existsSync(`${fg.pids}.helper`); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(existsSync(`${fg.pids}.helper`), "the shell started its helper");

@@ -133,6 +133,7 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 # --- requirements ------------------------------------------------------------------
+[ -f "$ROOT/bin/terminal-pane.mjs" ] && [ -f "$ROOT/install/Enable-ShellChat.ps1" ] || die "shell integration files missing; use a complete Chat UI release or checkout"
 command -v hc >/dev/null || die "hc (herdr-core) not on PATH"
 NODE="$(command -v node || true)"; [ -n "$NODE" ] || die "node not on PATH"
 # A clone runs TypeScript and needs import.meta.main. Releases bundle to JS.
