@@ -7,6 +7,9 @@ app() { /opt/box/app.sh "$@"; }
 by() { app status | jq -r "$1"; }
 wait_for() { for _ in $(seq 120); do "$@" && return 0; sleep .1; done; return 1; }
 tab_is() { [ "$(by '.tab')" = "$1" ]; }
+shell_ready() {
+  app status | jq -e --arg pane "$1" '.focused_pane == $pane and .agent == null' >/dev/null
+}
 chat_tab() { [ "$(by '.tab')" != "$1" ] && ready_chat; }
 ready_chat() {
   for f in "$STATE"/debug/c-*.json; do
@@ -63,7 +66,10 @@ case ${1:?setup, play or check} in
   check)
     tab=$(< /home/box/live/return-tab)
     wait_for tab_is "$tab"
-    [ "$(by '.focused_pane')" = "$(< /home/box/live/return-pane)" ]
+    wait_for shell_ready "$(< /home/box/live/return-pane)"
+    # The pane ID doesn't change in an in-place handoff. Let the keyboard
+    # follow the terminal after Herdr has painted the new pane content.
+    sleep .25
     app type 'printf "\nchat-ui-shell-restored-%s\n" "$HC_TERMINAL_ID"'; app key Return
     # This text is printed by the command, not merely echoed as input.
     app wait "$SHELL_T" "chat-ui-shell-restored-$SHELL_T" 5
