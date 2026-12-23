@@ -130,7 +130,7 @@ function user(it, c) {
   else if (skills.length === 1 && !text.includes("\n") && text.length <= 80) content = [h_flex().gap(8).items_center().child(skillPill(it, skills[0], 0, c)).child(body("-i").flex_1().min_w(0)), ...skillBody];
   else content = [pills(), ...skillBody, body("-s")];
   return hoverable(h_flex().gap(6).items_end().justify_end(), it, c)
-    .child(div().flex_none().pb(2).child(actions(it, null, c, { align: "end", text: typedText(it, text) })))
+    .when(!it.ephemeral, (e) => e.child(div().flex_none().pb(2).child(actions(it, null, c, { align: "end", text: typedText(it, text) }))))
     .child(v_flex().max_w(Math.round(c.colW * 0.85)).gap(6).px(b.x).py(b.y).rounded(b.r).bg(t.raised)
       .when(tags.length > 0, (e) => e.child(h_flex().gap(8).text_size(11).text_color(t.dim).children(tags)))
       .children(content)

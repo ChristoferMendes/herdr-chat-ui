@@ -28,6 +28,19 @@ export function usageOf(u: Rec | undefined): Usage | undefined {
 // The subscription windows Claude Code reports (rate_limit_info.unifiedWindows), in the order shown.
 const LIMIT_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "week", seven_day_overage_included: "week (extra)" };
 
+// Claude's detached get_usage uses percentages and ISO timestamps, unlike
+// rate_limit_event, which reports fractions and epoch seconds.
+export function claudeUsageLimits(usage: Rec): UsageLimit[] {
+  if (usage?.rate_limits_available !== true) return [];
+  return ["five_hour", "seven_day"].flatMap((id) => {
+    const w = usage.rate_limits?.[id];
+    const usedPercent = Number.isFinite(w?.utilization_precise) ? w.utilization_precise : w?.utilization;
+    if (!Number.isFinite(usedPercent)) return [];
+    const reset = typeof w.resets_at === "string" ? Date.parse(w.resets_at) : NaN;
+    return [{ id, label: LIMIT_LABELS[id]!, usedPercent, resetsAt: Number.isFinite(reset) ? reset : null }];
+  });
+}
+
 /**
  * A rate_limit_event's windows as usage limits: every window it tracks, each
  * time any of them moves. `utilization` is a fraction of the window (above 1

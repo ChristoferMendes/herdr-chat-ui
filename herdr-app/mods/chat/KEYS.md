@@ -35,12 +35,13 @@ Konsole's Ctrl+Alt+T).
 | `steer` | ↩ (`enter`) | Sends the message. While the agent works, it **steers**: the message joins the blue "Steer: next turn" lane and reaches the agent at its next step. |
 | `followUp` | ⌥↩ (`alt-enter`) | Sends the message. While the agent works, it **queues a follow-up**: the message waits in the yellow "Follow-up: after this run" lane and is sent when the run ends, one per run. |
 | `model` | ⇧⌘M (`cmd-shift-m`) | Opens the model picker. Press it again to close the picker. |
-| `effort` | ⇧⌘T (`cmd-shift-t`) | Opens the thinking-level (effort) picker. |
+| `effort` | ⇧⌘T (`cmd-shift-t`) | Opens the model picker with the current model’s effort options. |
 | `cycleEffort` | none | Switches to the next thinking level the model allows, wrapping around, and says it in the hint line ("Thinking: high"). It works only in the composer, and not while a menu is open. |
-| `mode` | ⇧⌘A (`cmd-shift-a`) | Opens the permission-mode picker (Claude Code, Codex, Antigravity). |
+| `mode` | ⇧⌘A (`cmd-shift-a`) | Opens the picker for agents that offer permission modes, including Claude Code and Devin. |
 | `cycleMode` | ⇧⇥ (`shift-tab`) | Switches to the next permission mode. For an agent with no permission modes (Pi), it switches to the next thinking level. It works only in the composer, and not while a menu is open. |
 | `stop` | ⌃C (`ctrl-c`) | Stops the agent's run. Esc stops it too. |
-| `tui` | ⌥⌘T (`cmd-alt-t`) | Continues the chat in the agent's own terminal UI (`/tui`). |
+| `tui` | ⌥⌘T (`cmd-alt-t`) | Continues the chat in the agent's own terminal UI (`/tui`). Also available as **Terminal** in the Personal pane header. |
+| `exitChat` | Ctrl+D (`ctrl-d`) | Closes the selected chat pane and returns to the shell, even outside its composer. With a draft or a running turn, press it again to confirm. |
 | `resume` | ⇧⌘R (`cmd-shift-r`) | Opens the sessions picker (`/resume`). |
 | `latest` | ⇧⌘B (`cmd-shift-b`) | Scrolls to the latest message. |
 | `focusComposer` | ⌘L (`cmd-l`) | Puts the keyboard back in the composer and closes an open picker. |
@@ -50,6 +51,14 @@ Konsole's Ctrl+Alt+T).
 on an approval card with nothing typed it answers. Shift+Enter is always a new
 line. If you unbind `steer` (or move it to another chord), Enter in the composer
 types a new line.
+
+The composer is available while the agent connects. Enter queues an early
+message for automatic delivery, and Esc can still put it back in the composer
+before it has been sent. Model lists load in the background.
+
+The picker and `cycleMode` remember the last permission mode you select for
+that agent in `data/herdr-chat/settings.json`. New and resumed chats restore
+it when the agent supports it. Sub-agent chats do not change this preference.
 
 ## Cards
 
@@ -149,6 +158,11 @@ The chat reads the file when it starts. After you edit it, restart the app.
 A mod reload rebinds your keys too, but a key that you removed can stay bound
 until the app restarts.
 
-Tooltips (the model, effort and mode chips, the Stop button), picker titles and
+In the model picker, ↑/↓ highlight a model and ←/→ lower or raise its saved
+effort. You can also click the effort bar to choose a level. The pin keeps a
+model at the top; **Archived** lets you restore hidden models. Pi shares
+archived models and saved effort with its terminal Model Dashboard.
+
+Tooltips (the model and mode chips, the Stop button), picker titles and
 the `/` menu (`/model`, `/thinking`, `/resume`, `/tui`) show the key that is
 bound now.

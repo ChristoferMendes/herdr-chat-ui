@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DraftJournal } from "../herdr-app/mods/chat/drafts.js";
+import { fitQuota, quotaWindows } from "../herdr-app/mods/chat/quota.js";
+import { claudeUsageLimits, limitsOf } from "../host/providers/claude/mapper.ts";
+import { piModelEffortLevels } from "../host/providers/pi/adapter.ts";
+import { codexWindows } from "../extension/herdr-chat-quota.ts";
+import { QuotaRefresh } from "../extension/quota-refresh.ts";
+import { deploy } from "../install/deploy.ts";
+import { switchPane } from "../bin/terminal-pane.mjs";
+
+const storage = () => {
+  const data = new Map();
+  return { getItem: (k) => data.get(k), setItem: (k, v) => data.set(k, v), removeItem: (k) => data.delete(k) };
+};
+
+test("hot reload restores the last edit from two independent conversations", () => {
+  const disk = storage();
+  const a = new DraftJournal(disk, "c-a"), b = new DraftJournal(disk, "c-b");
+  a.save({ text: "abc" });
+  b.save({ text: "unsent in the other tab" });
+  const draft = {
+    text: "Open /skill:test\nAnother line é 👋  ", images: [{ path: "C:/a file.png", label: "Pasted image" }],
+    tokens: [{ range: { start: 5, end: 16 }, token: { id: "skill:test", text: "/skill:test" } }],
+  };
+  a.save(draft); // no timer, close or final blur between the keystroke and reload
+  for (let reload = 0; reload < 2; ++reload) {
+    assert.deepEqual(new DraftJournal(disk, "c-a").recover(), { ...draft, interrupted: false });
+    assert.equal(new DraftJournal(disk, "c-b").recover().text, "unsent in the other tab");
+  }
+  a.save({ text: "" });
+  assert.equal(new DraftJournal(disk, "c-a").recover().text, "");
+  assert.equal(new DraftJournal(disk, "c-b").recover().text, "unsent in the other tab");
+});
+
+test("restore an unacknowledged send without erasing newer typing or double-restoring", () => {
+  const disk = storage();
+  const old = new DraftJournal(disk, "c-a");
+  old.sending("queued", { text: "Waiting for agent  ", images: [{ path: "/tmp/file.png" }] });
+  old.sending("ok", { text: "Delivered" });
+  old.save({ text: "new text" });
+  old.sent("ok");
+  const first = new DraftJournal(disk, "c-a").recover();
+  assert.equal(first.text, "new text\n\nWaiting for agent  ");
+  assert.equal(first.images.length, 1);
+  assert.ok(first.interrupted);
+  old.sent("queued"); // a late callback must not remove the restored text
+  assert.deepEqual(new DraftJournal(disk, "c-a").recover(), { ...first, interrupted: false });
+});
+
+test("quota bars use live Claude and Pi numbers, including fractional depletion", () => {
+  const model = { provider: "openai-codex", id: "sample" };
+  const capturedAt = Date.now();
+  const state = { model, statuses: [] };
+  const publish = (v, usedPercent, modelId = model.id) => {
+    const windows = [300, 10080].map((windowMinutes) => ({ usedPercent, windowMinutes }));
+    state.statuses.unshift({ key: `herdr-chat.subscription.v${v}`, spans: [{ text: JSON.stringify({ ...model, model: modelId, capturedAt, windows }) }] });
+  };
+  publish(1, 30);
+  publish(2, 40.3);
+  let shown = fitQuota(quotaWindows(state, "pi", capturedAt), 400).shown;
+  assert.deepEqual(shown.map((w) => [w.label, w.remainingPercent]), [["5h", 59.7], ["week", 59.7]]);
+  publish(2, 40.5);
+  shown = fitQuota(quotaWindows(state, "pi", capturedAt + 1000), 400).shown;
+  assert.equal(shown[0].remainingPercent, 59.5);
+  assert.deepEqual(quotaWindows({ ...state, model: { ...model, id: "other" } }, "pi", capturedAt), []);
+  assert.deepEqual(quotaWindows(state, "pi", capturedAt + 660_000), []);
+  const limits = claudeUsageLimits({ rate_limits_available: true, rate_limits: { five_hour: { utilization: 50, utilization_precise: 50.7 } } });
+  assert.equal(quotaWindows({ limits }, "claude", capturedAt)[0].remainingPercent, 49.3);
+  const pushed = limitsOf({ unifiedWindows: { five_hour: { utilization: 0.51 } } });
+  assert.equal(quotaWindows({ limits: pushed }, "claude", capturedAt)[0].remainingPercent, 49);
+  assert.deepEqual(quotaWindows({}, "devin", capturedAt), []);
+});
+
+test("Pi uses selected Codex model's subscription bucket and supported effort levels", () => {
+  const windows = codexWindows({ rate_limit: { primary_window: { used_percent: 1 } }, additional_rate_limits: [
+    { metered_feature: "codex_spark", rate_limit: { primary_window: { used_percent: 2.5, reset_after_seconds: 10 } } },
+  ] }, { id: "gpt-codex-spark" }, 2000);
+  assert.deepEqual(windows, [{ usedPercent: 2.5, windowMinutes: 300, resetsAt: 12000 }]);
+  assert.ok(piModelEffortLevels({ reasoning: true, thinkingLevelMap: { max: 42 } }).includes("max"));
+  assert.ok(!piModelEffortLevels({ reasoning: true, thinkingLevelMap: { xhigh: null } }).includes("xhigh"));
+  assert.deepEqual(piModelEffortLevels({ reasoning: false }), []);
+});
+
+test("quota fallback coalesces activity, polls before idle interval, and stops", async () => {
+  const { setTimeout: sleep } = await import("node:timers/promises");
+  let n = 0, inflight = 0;
+  let twice;
+  const polled = new Promise((resolve) => { twice = resolve; });
+  const refresh = new QuotaRefresh(async () => {
+    assert.equal(inflight++, 0);
+    ++n;
+    if (n === 2) twice();
+    await sleep(10);
+    --inflight;
+  }, 30, 10_000);
+  const watchdog = setTimeout(() => twice(), 1000);
+  try {
+    refresh.activity(true);
+    for (let i = 0; i < 20; i++) refresh.request();
+    await polled;
+    assert.equal(n, 2);
+    refresh.stop();
+    await sleep(70);
+    assert.equal(n, 2);
+  } finally { clearTimeout(watchdog); refresh.stop(); }
+});
+
+test("deploy replaces mod code in place but leaves Herdr-generated and personal files alone", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "herdr-chat-ui-test-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const source = join(root, "source"), target = join(root, "target");
+  await mkdir(source); await mkdir(target);
+  await writeFile(join(source, "main.js"), "new");
+  await writeFile(join(target, "main.js"), "old");
+  await writeFile(join(target, "jsconfig.json"), "generated");
+  deploy(source, target);
+  assert.equal(await readFile(join(target, "main.js"), "utf8"), "new");
+  assert.equal(await readFile(join(target, "jsconfig.json"), "utf8"), "generated");
+});
+
+test("in-place shell handoff keeps the pane and Windows cwd, and returns to the same shell", () => {
+  const pane = { id: "p1", type: "block", size: { weight: 2 }, content: { terminal: "t1" } };
+  const tab = { id: "tab", root: pane };
+  const doc = { spaces: [{ id: "space", tabs: [tab] }] };
+  const cwd = "C:\\Users\\Example Name\\repo";
+  switchPane(doc, { action: "open", tab: "tab", pane: "p1", terminal: "t1", provider: "devin", cwd });
+  assert.equal(pane.content.props.cwd, cwd);
+  assert.equal(tab.root.children[1].hidden, true);
+  switchPane(doc, { action: "return", tab: "tab", pane: "p1", chat: pane.content.props.chat });
+  assert.deepEqual(pane.content, { terminal: "t1" });
+  assert.deepEqual(pane.size, { weight: 2 });
+  assert.equal(tab.root.children.length, 1);
+});

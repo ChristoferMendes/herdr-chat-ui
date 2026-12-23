@@ -701,8 +701,10 @@ async function control(rec) {
       // As Claude Code under managed settings that disable bypass: it starts in default instead.
       if (init.refuseBypass && permissionMode === "bypassPermissions") permissionMode = "default";
       if (replay?.init) return ok({ ...replay.init, current_permission_mode: permissionMode });
-      return ok({ commands: COMMANDS, agents: [], models: MODELS, account: {}, pid: process.pid, claude_code_version: VERSION, current_permission_mode: permissionMode, session_state: "idle", capabilities: [] });
+      return ok({ commands: COMMANDS, agents: [], models: MODELS, account: {}, pid: process.pid, claude_code_version: VERSION, current_permission_mode: permissionMode, session_state: "idle", capabilities: scenario.usage ? ["get_usage_detached_v1"] : [] });
     }
+    case "get_usage":
+      return scenario.usage ? ok(scenario.usage) : fail("Usage is unavailable");
     case "interrupt": {
       if (scenario.ignoreInterrupt) return;
       const cancelled = request.cancel_queued ? [...steers.splice(0), ...later.splice(0)].map((s) => s.uuid).filter(Boolean) : [];

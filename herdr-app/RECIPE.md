@@ -20,7 +20,7 @@ layout and keys, and the `hc` templates, and copying does none of that.
 With the app open, run its installer (on Windows, in Git Bash):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-chat/main/install.sh | sh -s -- --app
+curl -fsSL https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/main/install.sh | sh -s -- --app
 ```
 
 Tell the person first what it does:

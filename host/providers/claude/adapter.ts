@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { ClaudeProcess } from "./process.ts";
 import type { ClaudeRecord } from "./process.ts";
-import { ClaudeMapper } from "./mapper.ts";
+import { ClaudeMapper, claudeUsageLimits } from "./mapper.ts";
+import { QuotaRefresh } from "../../../extension/quota-refresh.ts";
 import { mcpFailureNotice } from "../mcp.ts";
 import { agentEnv } from "../env.ts";
 import type { Priority } from "./mapper.ts";
@@ -91,6 +92,8 @@ export class ClaudeAdapter implements ProviderAdapter {
   private liveOutput = new Map<string, string>();
   private lastRecordAt = Date.now();
   private watchdog: NodeJS.Timeout | null = null;
+  private quota: QuotaRefresh | null = null;
+  private quotaRevision = 0;
   private settleTimer: NodeJS.Timeout | null = null;
   private interruptTimer: NodeJS.Timeout | null = null;
   private compactWaiter: { resolve: () => void; reject: (e: Error) => void } | null = null;
@@ -207,6 +210,17 @@ export class ClaudeAdapter implements ProviderAdapter {
     } else this.emit({ type: "permission_mode", mode: this.permissionMode });
     this.emitModel();
     if (this.effort) this.emit({ type: "thinking", level: this.effort });
+    if (this.proc === p && !p.exited && Array.isArray(init.capabilities) && init.capabilities.includes("get_usage_detached_v1")) {
+      this.quota = new QuotaRefresh(async () => {
+        const revision = this.quotaRevision;
+        const usage: Rec = await p.control({ subtype: "get_usage", detached: true, skip_behaviors: true }, 12_000);
+        if (this.proc !== p || p.exited || revision !== this.quotaRevision) return;
+        const limits = claudeUsageLimits(usage);
+        if (limits.length) this.emit({ type: "limits", limits });
+        else return 300_000;
+      });
+      this.quota.activity(this.mapper.running);
+    }
     const other = liveHolder(id, p.pid);
     if (other) this.emit({ type: "notice", level: "warning", source: "host", text: `This session is also open in another Claude Code process (pid ${other.pid}${other.kind ? `, ${other.kind}` : ""}). Two writers on one session can lose turns.` });
     return { streaming: false, hasHistory: Boolean(fork) || (resume && hasMessages(this.file)) };
@@ -295,6 +309,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.endSessionState();
     if (this.watchdog) clearInterval(this.watchdog);
     this.watchdog = null;
+    this.quota?.stop();
+    this.quota = null;
     if (this.compactWaiter) {
       this.compactWaiter.reject(new Error("Claude Code stopped"));
       this.compactWaiter = null;
@@ -407,6 +423,9 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   private forward(ev: NormalizedEvent): void {
+    if (ev.type === "limits") ++this.quotaRevision;
+    if (ev.type === "run_started" || ev.type === "run_settled") this.quota?.activity(ev.type === "run_started");
+    else if (ev.type === "assistant_end" && ev.usage) this.quota?.request();
     if (ev.type === "tool_ended") {
       this.stopTask(ev.callId);
       const live = this.liveOutput.get(ev.callId);
@@ -678,6 +697,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     } catch {}
     return this.models.map((m) => ({
       provider: "anthropic", id: String(m.value), name: displayName(m), reasoning: m.supportsEffort === true, enabled: true,
+      thinkingLevels: Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.map(String) : m.supportsEffort === true ? EFFORT_LEVELS : [],
     }));
   }
 

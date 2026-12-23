@@ -1,8 +1,8 @@
-# herdr-chat
+# Herdr Chat UI
 
-[![CI](https://github.com/ChmaraX/herdr-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/ChmaraX/herdr-chat/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ChmaraX/herdr-chat)](https://github.com/ChmaraX/herdr-chat/releases/latest)
-[![License](https://img.shields.io/github/license/ChmaraX/herdr-chat)](LICENSE)
+[![CI](https://github.com/ChristoferMendes/herdr-chat-ui/actions/workflows/ci.yml/badge.svg)](https://github.com/ChristoferMendes/herdr-chat-ui/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ChristoferMendes/herdr-chat-ui)](https://github.com/ChristoferMendes/herdr-chat-ui/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 <p align="center">
   <a href="#features">features</a> · <a href="#install">install</a> · <a href="#quick-start">quick start</a> · <a href="#keys">keys</a> · <a href="#configuration">configuration</a> · <a href="#limitations">limitations</a> · <a href="CHANGELOG.md">changelog</a>
@@ -11,9 +11,7 @@
 A native chat for **Pi, Claude Code, Codex, Antigravity, omp and Devin** in the
 [Herdr](https://herdr.dev) desktop app, in place of their terminal UIs. Each
 agent is the CLI you already use, with your login, settings, extensions,
-skills and sessions. The chat only draws it.
-
-https://github.com/user-attachments/assets/cefe4c53-19f6-4c3b-8188-f8480f4c2816
+skills and sessions. This fork builds on [Adam Chmara's herdr-chat](https://github.com/ChmaraX/herdr-chat).
 
 > **Pairs well with**
 > - [herdr-gitview](https://github.com/ChmaraX/herdr-gitview): review, stage, and commit agent changes
@@ -29,15 +27,20 @@ https://github.com/user-attachments/assets/cefe4c53-19f6-4c3b-8188-f8480f4c2816
 - **Approvals** - allow once, always, or deny with a reason, by key.
 - **Steer or queue** - while the agent works, Enter steers it and ⌥Enter
   queues a follow-up. Queued messages can be edited, moved or removed.
-- **Pickers** - model, thinking effort and permission mode, from the chips
-  under the composer or by key.
+- **Pickers** - search, pin and archive models; pick a supported thinking effort
+  for each model, and reuse permission choices per agent.
+- **Drafts** - each chat keeps its composer text, skill pills and saved attachments
+  locally across hot reloads and app restarts. Interrupted sends can return to the
+  composer for review; the chat never resends them automatically.
 - **The branch** - under the composer, a click copies it. It follows
   switches made anywhere, the agent's own included.
-- **Usage limits** - your Claude Code or Codex subscription's windows under
-  the composer (`5h 12% · week 57%`), with where they come from and when
-  each starts over in the tooltip. Pi, Antigravity, omp and Devin report
-  none, so they show none. They come with the agent's responses, so a new
-  chat shows them after its first answer.
+- **Usage limits** - the composer shows the subscription's 5-hour and weekly bars
+  when the provider reports them. Claude Code and Codex push changes as soon as
+  they have new numbers. Pi with Codex OAuth, and recent Claude Code as a fallback,
+  read the account at startup, at most every 15 seconds during a run and once after
+  it settles, subject to provider throttling. The bars show the latest reported
+  balance, not an estimate from local tokens. Devin's ACP does not expose an
+  account quota; Antigravity and omp also do not provide these windows.
 - **Slash commands and skills** - your commands, prompt templates and
   skills, plus the built-ins (`/model`, `/compact`, `/resume`, `/fork`,
   `/tui`…). A skill becomes a pill in your message.
@@ -70,18 +73,26 @@ https://github.com/user-attachments/assets/cefe4c53-19f6-4c3b-8188-f8480f4c2816
 
 ## Install
 
-With the Herdr app open (on Windows, in Git Bash):
-
-Windows (Git Bash): experimental. Not tested in CI; please report what breaks.
+Start Herdr once before installing. On **macOS**, **Linux** or **Windows with Git Bash**:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-chat/main/install.sh | sh -s -- --app
+curl -fsSL https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/main/install.sh | sh -s -- --app
 ```
 
-It downloads the release, checks it, adds its mods, binds ⌘I
-(Ctrl+Alt+Shift+P on Linux and Windows) to the launcher where it's free, and points the agents list and the right-click
+Or from **Windows PowerShell** (requires Git for Windows):
+
+```powershell
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/main/install.ps1).Content))
+```
+
+Both download the same release, verify its checksum, install the mods, bind ⌘I
+(Ctrl+Alt+Shift+P on Linux and Windows) to the launcher where it's free, and point the agents list and the right-click
 menu at the chat. No clone, no npm install. Or ask the agent in your Herdr
-window to "add the mod at github.com/ChmaraX/herdr-chat".
+window to "install github.com/ChristoferMendes/herdr-chat-ui".
+An existing upstream install uses the same mod IDs and state folder, so the fork takes
+its place without moving your chat history. Before replacing a version that did
+not save drafts, copy any unsent text in its open chat panes. Do not run both
+installers against the same Herdr home.
 
 - **Update:** once a day the app looks for a new release and offers it
   (**Update** installs it), or run the same command again. Then it asks to
@@ -91,7 +102,8 @@ window to "add the mod at github.com/ChmaraX/herdr-chat".
 - **Uninstall:** the same command with `--uninstall`. It puts back exactly
   what install changed.
 - **Options:** `--no-subagents` (no sub-agent templates or notes),
-  `--no-layout` (leave your layout alone). The full list of what install
+  `--no-layout` (leave your layout alone), `--mods-only` (refresh mods and shell
+  helpers without changing the layout, keys or agent setup). The full list of what install
   changes is in [herdr-app/RECIPE.md](herdr-app/RECIPE.md).
 
 ## Quick start
@@ -151,17 +163,31 @@ it; every key is optional):
 found), `args` (added to the agent's), `env`, and `tui` (the program `/tui`
 runs). A new chat picks up a change. `updates.check: false` stops the daily
 look for a new release (a release install only); `updates.feed` points it at
-another URL with GitHub's release JSON. `cost: false` hides the cost, both
-next to the context meter and under each answer (the context and tokens
-stay). `limits: false` hides the usage limits under the composer.
+another URL with GitHub's release JSON. `cost: true` shows the session cost under
+answers and in the composer (hidden by default).
+`limits: false` hides the usage limits. Pi's bundled quota bridge can be disabled
+with `"pi": { "env": { "HERDR_CHAT_PI_QUOTA": "0" } }`; it uses Pi's own Codex
+OAuth and does not store credentials in Herdr. Only limit numbers travel to the UI.
+
+Pins, archives and per-model effort are local to Chat UI in
+`data/herdr-chat/model-preferences.json`. They do not read or write Pi's settings.
+Drafts use Herdr's local mod storage and are not shared with the agent; simply clear
+or send the draft to remove it. An image pasted just before a reload can only be
+restored once its attachment file exists; the text is stored on each edit.
+
+Optional layout header: set `pane.header.content.mod` to `personal-chat-pane` in
+**your own** layout for a compact chat-aware pane header. On PowerShell, optionally
+dot-source `data/herdr-chat/Enable-ShellChat.ps1` from your Herdr home in `$PROFILE`
+to open a chat when you type a bare agent name inside a local Herdr shell. Commands
+with flags still run the CLI. Ctrl+D in a chat restores the original shell (see
+[the key config](herdr-app/mods/chat/KEYS.md)). The installer never edits your profile.
 
 ## Limitations
 
 - **This computer only.** Chats run on this computer only: in another machine's space,
   New chat and Continue as chat say so.
-- **The end-to-end tests drive macOS only** (`tests/e2e/`); on Linux and
-  Windows the host's tests run, and the mods were tried by hand.
-- **Windows (Git Bash): experimental.** Not tested in CI; please report what breaks.
+- The host and Chat UI tests run on macOS, Linux and Windows. The real-window
+  tests run on macOS or in a Linux test box (`tests/box/`).
 - **Windows:** a chat's tab has two panes (the chat and its hidden host), so a
   layout that frames focused panes only in a split draws that frame around the
   chat. Continue as chat stops the TUI with `taskkill` (Windows has no SIGTERM):
@@ -185,12 +211,14 @@ stay). `limits: false` hides the usage limits under the composer.
 ## Development
 
 ```sh
-git clone https://github.com/ChmaraX/herdr-chat
-cd herdr-chat && npm ci            # Node 24: a checkout runs the TypeScript itself
-./install.sh --app                 # installs this checkout into the running app
+git clone https://github.com/ChristoferMendes/herdr-chat-ui
+cd herdr-chat-ui && npm ci         # Node 22.18+ (Node 24 recommended)
+./install.sh --app                # installs this checkout into the running app
+./install.sh --mods-only          # deploy checked edits; Herdr hot-reloads the mod
 ```
 
 `npm test` runs the host's tests (fake agents; `LIVE=1` for the real ones),
+`npm run test:chat-ui` checks drafts, quotas and installation helpers, and
 `npm run e2e` drives a private Herdr app. How it's built:
 [docs/dev/](docs/dev/), [CONTRIBUTING.md](CONTRIBUTING.md).
 

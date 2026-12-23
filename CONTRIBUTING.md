@@ -3,13 +3,13 @@
 ## Setup
 
 You need what [the README](README.md#requirements) lists (macOS, Linux or Windows, the Herdr app,
-herdr-core, an agent), plus git and **Node 24 or later**: a checkout runs the
+herdr-core, an agent), plus git and **Node 22.18 or later (24 recommended)**: a checkout runs the
 host's TypeScript directly, where a release ships it built and runs on Node
 20. With the Herdr app open:
 
 ```sh
-git clone https://github.com/ChmaraX/herdr-chat
-cd herdr-chat
+git clone https://github.com/ChristoferMendes/herdr-chat-ui
+cd herdr-chat-ui
 npm ci
 ./install.sh               # installs this checkout into the running app; again after a change
 ./install.sh --uninstall   # takes it out

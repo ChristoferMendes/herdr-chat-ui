@@ -44,7 +44,9 @@ export function builtins(ctx: BuiltinContext): Command[] {
     if (argv) out.push({ ...B(name, description, "client"), argv, ...typed(name) });
   };
   out.push(B("model", "Choose the model", "client", "[provider/id]"));
-  if (caps.thinkingLevels.length) out.push(B("thinking", "Choose the thinking level (effort)", "client", "[level]"));
+  // Pi accepts /thinking even on a model with no effort levels (it stays off).
+  // Never forward that command as a prompt merely because the model changed.
+  if (caps.thinkingLevels.length || n === "Pi") out.push(B("thinking", "Choose the thinking level (effort)", "client", "[level]"));
   if (caps.compact) out.push(B("compact", "Compact the conversation", "host", caps.compactInstructions ? "[instructions]" : undefined));
   out.push(B("new", "Start a new session", "host"));
   out.push(B("clear", "Start a new session (alias of /new)", "host"));

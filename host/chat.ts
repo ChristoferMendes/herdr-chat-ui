@@ -1145,7 +1145,7 @@ export class Chat {
    * timeline item is gone again). `unheard`: `send` has answered without an error (`pending`), so its
    * caller won't learn of it: the caller gives the text back if it is anyone's to keep.
    */
-  async send(args: { text?: string; images?: string[]; mode?: string; source?: UserSource; from?: string }, opts: { onRejected?: (unheard: boolean) => void } = {}): Promise<{ disposition: string }> {
+  async send(args: { text?: string; images?: string[]; mode?: string; source?: UserSource; from?: string; clientItem?: string }, opts: { onRejected?: (unheard: boolean) => void } = {}): Promise<{ disposition: string }> {
     const text = String(args.text ?? "");
     const imagePaths = Array.isArray(args.images) ? args.images.map(String) : [];
     if (!text.trim() && !imagePaths.length) throw new Error("Nothing to send");
@@ -1185,7 +1185,7 @@ export class Chat {
     // One split: the pills shown and the skills the agent gets.
     const lead = this.skillLead(message);
     if (!working) {
-      sent.item = this.timeline.addUser(lead ? lead.rest : message, images.length, source, args.from, Date.now(), images, lead?.skills).id;
+      sent.item = this.timeline.addUser(lead ? lead.rest : message, images.length, source, args.from, Date.now(), images, lead?.skills, args.clientItem).id;
       this.urgent();
     }
     this.unconfirmed.set(id, sent);
@@ -1746,7 +1746,8 @@ export class Chat {
         const text = String(a.text ?? "");
         // A draft the client won't hear was rejected (the failed `send` gives it back otherwise) goes back to the composer.
         const onRejected = own ? (unheard: boolean) => { if (unheard) this.returnToComposer([text]); } : undefined;
-        return this.send({ text: a.text, images: a.images, mode: a.mode, source: own ? "composer" : "external", from }, { onRejected });
+        const clientItem = own && typeof a.clientItem === "string" && /^ui-[a-f0-9]{24}$/.test(a.clientItem) ? a.clientItem : undefined;
+        return this.send({ text: a.text, images: a.images, mode: a.mode, source: own ? "composer" : "external", from, clientItem }, { onRejected });
       }
       case "abort":
         return this.abort();

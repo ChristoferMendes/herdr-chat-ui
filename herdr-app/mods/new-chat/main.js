@@ -26,7 +26,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { appHome, closeOverlay, exec, focused, hc, knownAgents, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
+import { appHome, closeOverlay, exec, focused, hc, home, knownAgents, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme } from "herdr";
 import * as fs from "fs/promises";
 import { randomBytes, randomUUID } from "crypto";
 import os from "os";
@@ -85,10 +85,39 @@ async function openChat(provider) {
   // A focused layout block or window terminal (pane null) isn't the space's; Herdr's own mods tell it the same way.
   const [what, machine] = f?.pane === null ? ["This terminal", machineOf(f.terminal)] : ["This space", space?.machine ?? null];
   if (machine) throw new Error(`${what} is on ${machine}: chats run on this computer only.`);
-  const cwd = f?.cwd || space?.folder || null;
+  return openChatTab(provider, f?.cwd || space?.folder);
+}
+
+async function openChatTab(provider, cwd, space) {
   const chat = `c-${hexId(8)}`;
-  run("tab.new", { name: provider, mod: "chat", props: { chat, provider, ...(cwd ? { cwd } : {}) } });
+  run("tab.new", { name: provider, mod: "chat", ...(space ? { space } : {}), props: { chat, provider, ...(cwd ? { cwd } : {}) } });
   await rememberLast(provider);
+}
+
+// The shell's bare agent command changes that existing local pane in one write.
+async function openFromShell(command) {
+  const m = /^(shell(?:-live)?):([a-z]+):(t[\da-z]+):([^:]*)$/i.exec(command);
+  if (!m || !CHOICES.some((c) => !c.isTerminal && c.id === m[2])) throw new Error("Unknown shell chat command.");
+  const [, kind, provider, terminal, path] = m;
+  // A live shell sends Get-Location. Old wrappers send a cached path; let the
+  // chat mount now and wait for a fresh cwd sample before starting its agent.
+  const probeAt = kind === "shell-live" ? null : Date.now() + 700;
+  const cwd = !probeAt && path ? decodeURIComponent(path) : null;
+  const cfg = await chatConfig();
+  const local = (id) => !machineOf(id);
+  for (let attempt = 0; ; attempt++) {
+    const live = panes();
+    const pane = live.find((p) => p.terminal === terminal);
+    if (!pane || !local(pane.tab)) throw new Error("The shell is not in a local Herdr pane.");
+    const request = { action: "open", provider, terminal, pane: pane.pane, tab: pane.tab,
+      ...(probeAt ? { probeAt } : { cwd: cwd || pane.cwd || home() }),
+      expected: { tabs: spaces().flatMap((s) => s.tabs.map((t) => t.id)).filter(local), panes: live.map((p) => p.pane).filter(local) } };
+    const r = await exec(cfg.node || "node", [`${appHome()}/data/herdr-chat/terminal-pane.mjs`, cfg.hc || "hc", JSON.stringify(request)], { timeout: 5000 });
+    if (r.code === 0) return;
+    const error = r.stderr.trim();
+    // After Ctrl+D the host's pane may still be disappearing from the app.
+    if (attempt > 0 || !error.startsWith("The layout is changing.")) throw new Error(error || "Could not open the chat in this pane.");
+  }
 }
 
 // Each toast this mod posts, also as a JSON line in <appHome>/data/herdr-chat/debug/new-chat-toasts.jsonl while
@@ -169,7 +198,17 @@ async function chatConfig() {
 async function tuiSession(cfg, agent, info, cwd, label) {
   const terminal = { pid: info.pid, argv: info.argv, foreground: info.foreground && { pid: info.foreground.pid, argv: info.foreground.argv } };
   const r = await host(cfg, ["tui-session", "--provider", agent, "--terminal", JSON.stringify(terminal), "--cwd", cwd, ...(label ? ["--label", label] : [])]);
-  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().replace(/^herdr-chat-host: /, "") || "the host couldn't tell the TUI's session");
+  if (r.code !== 0) {
+    const error = (r.stderr || r.stdout).trim().replace(/^herdr-chat-host: /, "");
+    // Both agents can have a live session before they write its transcript.
+    if (agent === "pi" && label && error === `can't read the session file ${label}` && !(await fs.exists(label).catch(() => true))) {
+      return { freshChatReason: "Pi's session file doesn't exist yet." };
+    }
+    if (agent === "claude" && error === "this Claude Code session has no messages yet: nothing to continue") {
+      return { freshChatReason: "The Claude Code session has no messages to resume." };
+    }
+    throw new Error(error || "the host couldn't tell the TUI's session");
+  }
   return JSON.parse(r.stdout);
 }
 
@@ -213,6 +252,13 @@ export async function continueAsChat(addr, cx) {
   const cwd = info.foreground?.cwd || t.cwd || "/";
   const cfg = await chatConfig();
   const found = await tuiSession(cfg, agent, info, cwd, t.labels?.["herdr-chat.session"] ?? null);
+  if (found.freshChatReason) {
+    const tab = panes().find((p) => p.terminal === t.address || (t.parent && p.terminal === t.parent))?.tab;
+    const space = spaces().find((s) => s.tabs.some((x) => x.id === tab))?.id;
+    await openChatTab(agent, cwd, space);
+    toast({ title: `New ${NAMES[agent]} chat`, body: `${found.freshChatReason} A new chat opened and the terminal was kept open.`, level: "info" });
+    return;
+  }
   if (!t.parent) return continueInPlace(t, agent, cfg, cwd, found, cx);
   // The sub-agent entry beside the host's (herdr-chat-subagent, or its .mjs), as hostArgv runs it.
   const sub = cfg.host.replace(/herdr-chat-host(\.mjs)?$/, "herdr-chat-subagent$1");
@@ -305,6 +351,25 @@ async function stillRuns(address, cfg, group, cx) {
   return running;
 }
 
+// A shell restored in place keeps the pane id. Herdr only refocuses on a
+// pane-id change, so request keyboard focus explicitly after the swap lands.
+function focusRestoredShell(command, cx) {
+  const [, tab, pane, terminal] = command.split(":");
+  if (!tab || !pane || !terminal) return;
+  cx.spawn(async (cx) => {
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const active = focused();
+      if (active?.tab !== tab || active.pane !== pane) return; // the user moved on
+      if (panes().some((p) => p.tab === tab && p.pane === pane && p.terminal === terminal)) {
+        run("pane.focus", { pane });
+        return;
+      }
+      await cx.sleep(30);
+    }
+  });
+}
+
 // The floating block: commands only, nothing drawn.
 class Commands {
   constructor(cx) {
@@ -330,6 +395,13 @@ class Commands {
         try {
           if (c === "open") run("mod.open", { name: "new-chat" });
           else if (choice) await openChoice(choice);
+          else if (c === "exit-focused") {
+            const active = focused();
+            const pane = active?.pane && panes().find((p) => p.pane === active.pane && p.tab === active.tab && p.mod === "chat");
+            if (pane && !active.terminal) run(`chat.exit-focused:${pane.pane}`);
+          }
+          else if (c.startsWith("focus-shell:")) focusRestoredShell(c, cx);
+          else if (c.startsWith("shell:") || c.startsWith("shell-live:")) await openFromShell(c);
           else if (c === "continue" || c.startsWith("continue:")) await continueAsChat(c.slice(9), cx);
           else if (c === "update-check") await updates(true);
         } catch (e) {

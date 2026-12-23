@@ -1,12 +1,12 @@
 #!/bin/sh
-# herdr-chat's installer, for the Herdr desktop app:
+# Herdr Chat UI installer, for the Herdr desktop app:
 #
-#   curl -fsSL https://raw.githubusercontent.com/ChmaraX/herdr-chat/main/install.sh | sh -s -- --app
+#   curl -fsSL https://raw.githubusercontent.com/ChristoferMendes/herdr-chat-ui/main/install.sh | sh -s -- --app
 #   ./install.sh                  in a clone: installs the clone, as it always has
 #
 #   install.sh [--app] [--uninstall] [--version X.Y.Z] [--from FILE|DIR] [options]
 #
-# The options (--no-layout, --no-subagents, --take-agents-slot, --take-menu)
+# The options (--mods-only, --no-layout, --no-subagents, --take-agents-slot, --take-menu)
 # go to the installer, install/app.sh, which says what each does
 # (install/app.sh --help); a `--` before them is fine too.
 #
@@ -16,18 +16,18 @@
 # Otherwise a release, with no clone, no TypeScript and no npm install: it
 # downloads herdr-chat-<version>.tar.gz and SHA256SUMS from the latest release
 # (--version picks one), checks the archive's SHA-256, unpacks it to
-# ~/.local/share/herdr-chat/<version> ($XDG_DATA_HOME if set), points
+# ~/.local/share/herdr-chat-ui/<version> ($XDG_DATA_HOME if set), points
 # `current` there, and runs that version's install/app.sh: the chat's host is
 # current/bin/herdr-chat-host. Run it again to update. --from takes a local
 # archive (its SHA256SUMS beside it) or a folder of them instead of a download.
 #
 # --uninstall: from a clone, the clone's uninstall; otherwise the installed
-# release's uninstall, then ~/.local/share/herdr-chat is removed.
+# release's uninstall, then ~/.local/share/herdr-chat-ui is removed.
 set -eu
 
-repo=ChmaraX/herdr-chat
+repo=ChristoferMendes/herdr-chat-ui
 one_liner="curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sh -s --"
-base="${XDG_DATA_HOME:-$HOME/.local/share}/herdr-chat"
+base="${XDG_DATA_HOME:-$HOME/.local/share}/herdr-chat-ui"
 uninstall= version= from= rest=
 die() { echo "herdr-chat: $*" >&2; exit 1; }
 say() { echo "herdr-chat: $*"; }
@@ -73,7 +73,7 @@ while [ "$n" -gt 0 ]; do
   esac
 done
 
-[ -z "$win" ] || say "Windows support is experimental: please report problems at https://github.com/$repo/issues"
+[ -z "$win" ] || say "installing with Git Bash on Windows"
 
 # --- a clone (or an unpacked release run in place) ------------------------------------
 here=$(dirname "$0")

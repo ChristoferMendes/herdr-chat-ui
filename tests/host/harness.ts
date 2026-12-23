@@ -101,6 +101,8 @@ export class Host {
     }
     if (this.opts.replay) env.FAKE_PI_REPLAY = join(FIXTURES, this.opts.replay);
     Object.assign(env, this.opts.env ?? {});
+    // Node's homedir() reads USERPROFILE, not HOME, on Windows.
+    if (process.platform === "win32" && this.opts.env?.HOME) env.USERPROFILE = this.opts.env.HOME;
     const p = this.opts.provider;
     const agent = p ? ["--provider", p, `--${p}`, this.opts.agent ?? p] : ["--pi", this.opts.pi ?? FAKE_PI];
     const args = [HOST_ENTRY, "serve", "--chat", this.chat, "--cwd", this.cwd, "--state-dir", this.stateDir, ...agent];

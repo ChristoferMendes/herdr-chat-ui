@@ -18,12 +18,13 @@ export const SHORTCUTS = {
   steer: "Send; while the agent works, steer it (next turn)",
   followUp: "Send; while the agent works, queue a follow-up (after this run)",
   model: "Choose the model",
-  effort: "Choose the thinking level (effort)",
+  effort: "Open the current model’s effort options in the model picker",
   cycleEffort: "Next thinking level (effort)",
   mode: "Choose the permission mode",
   cycleMode: "Next permission mode (next thinking level for an agent without modes)",
   stop: "Stop the agent",
   tui: "Continue in the agent's terminal UI",
+  exitChat: "Close the chat and return to the shell",
   resume: "Resume another session",
   latest: "Scroll to the latest message",
   focusComposer: "Focus the composer",
@@ -34,7 +35,7 @@ export const actionName = (a) => `herdrchat_k_${a}`;
 
 // The inputs inside the chat (composer.js, menus.js, dialogs.js): a chord
 // must be bound "<ctx> > Input" too, or the input's own keys win.
-const INPUTS = ["HerdrChatMenu", "HerdrChatEmpty", "HerdrChatComposer", "HerdrChatAsk", "HerdrChatQuestions", "HerdrChatDialog", "HerdrChatEditor"];
+const INPUTS = ["HerdrChatMenu", "HerdrChatModelPicker", "HerdrChatEmpty", "HerdrChatComposer", "HerdrChatAsk", "HerdrChatQuestions", "HerdrChatDialog", "HerdrChatEditor"];
 // The cycles (Shift+Tab) work only in the composer, and not while a menu is open.
 const COMPOSER = ["HerdrChatEmpty > Input", "HerdrChatComposer > Input", "HerdrChatAsk > Input", "HerdrChatQuestions > Input"];
 // Sending is the composer's with text in it (or images): in a menu Enter picks,

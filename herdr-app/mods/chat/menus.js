@@ -6,13 +6,14 @@
 // window of rows that ↑↓ and the mouse wheel move, Esc or a press outside
 // closes it.
 
-import { div } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { icon, plural, uiScale } from "./util.js";
 import { rank } from "./composer.js";
 import { PLATFORM } from "./platform.js";
 
 export const ROWS = 8;
+export const MODEL_PICKER_CONTEXT = "HerdrChatModelPicker";
 const ROW_H = 28;
 
 // The rows on screen: `m.top` is the first, kept around the selection by the
@@ -96,18 +97,20 @@ export function menuView(menu, t, o) {
 }
 
 // A list to choose from, with its own filter field.
-// items: [{value, label, detail?, meta?, current?}]: a row is the label (one line, cut
+// items: [{value, label, detail?, meta?, current?, mark?}]: a row is the label (one line, cut
 // to fit), the detail after it (cut first), the meta at the end (never cut: counts, times).
+// Model rows also show a mark {path, monochrome}; unknown families get a generic glyph.
 // hint: its shortcut ("⇧⌘M"), shown by the title. scopes: {labels, index, onChange(index, cx)}:
 // lists of the same things the title row switches between (Tab too).
 // onQuery(cx): the list is searched elsewhere (the host: /resume); the picker shows
 // what setItems() gives it, as given, and calls this when the filter changes.
 // loading: no list yet (one is on its way: setItems).
 export class Picker {
-  constructor(kind, title, items, onChoose, { hint = null, scopes = null, empty = "Nothing matches", onQuery = null, loading = false } = {}) {
+  constructor(kind, title, items, onChoose, { hint = null, scopes = null, empty = "Nothing matches", onQuery = null, loading = false, selectFirst = false } = {}) {
     this.kind = kind;
     this.title = title;
     this.hint = hint;
+    this.selectFirst = selectFirst;
     this.scopes = scopes;
     this.empty = empty;
     this.onQuery = onQuery;
@@ -137,15 +140,17 @@ export class Picker {
   // grows while it's read), else the current item's, else the first. An Enter
   // that waited for it picks now (cx).
   setItems(items, { progress = null } = {}, cx = null) {
-    const was = this.all[this.sel]?.value;
-    const keep = was !== undefined && !this.stale ? items.findIndex((x) => x.value === was) : -1;
+    const was = this.items()[this.sel]?.value;
+    const retain = was !== undefined && !this.stale;
     this.stale = false;
     this.all = items;
     this.progress = progress;
     this.loading = false;
+    const visible = this.items();
+    const keep = retain ? visible.findIndex((x) => x.value === was) : -1;
     if (keep >= 0) this.sel = keep;
     else {
-      this.sel = this.query ? 0 : Math.max(0, items.findIndex((x) => x.current));
+      this.sel = this.query || this.selectFirst ? 0 : Math.max(0, visible.findIndex((x) => x.current));
       this.top = null;
     }
     follow(this, 10);
@@ -219,31 +224,39 @@ export class Picker {
   view(t, actions, o = {}) {
     const items = this.items();
     const { start, list } = windowOf(items, this, 10);
-    let wrap = div().id("picker-input").key_context("HerdrChatMenu");
-    for (const a of ["herdrchat_enter", "herdrchat_up", "herdrchat_down", "herdrchat_tab", "herdrchat_escape"]) wrap = wrap.on_action(a, (_e, cx) => actions(a, cx));
+    const effortKeys = this.kind === "model" && !this.archivedView;
+    let wrap = div().id("picker-input").key_context(effortKeys ? MODEL_PICKER_CONTEXT : "HerdrChatMenu");
+    const keysInScope = ["herdrchat_enter", "herdrchat_up", "herdrchat_down", "herdrchat_tab", "herdrchat_escape"];
+    if (effortKeys) keysInScope.push("herdrchat_left", "herdrchat_right");
+    for (const a of keysInScope) wrap = wrap.on_action(a, (_e, cx) => actions(a, cx));
     // The composer's extra paste keys (composer.js) bind in this context too: the filter takes the clipboard's text.
     if (PLATFORM.pasteChords.length) wrap = wrap.on_action("herdrchat_paste", (_e, cx) => { const text = cx.read_from_clipboard(); if (text) this.input.replace(text); });
     wrap = wrap.child(Input.new(this.input).h(30).px(8).rounded(7).border_1().border_color(t.input).bg(t.background).text_size(12.5));
     const more = items.length > 10 ? ` · ${start + 1}–${start + list.length} of ${items.length}` : "";
     const p = this.progress;
     const reading = p ? (p.total ? ` · reading ${p.done}/${p.total}…` : " · reading…") : "";
-    const keys = `↑↓ choose · Enter pick${this.scopes ? " · Tab " + this.scopes.labels[(this.scopes.index + 1) % this.scopes.labels.length].toLowerCase() : ""} · Esc close`;
+    const keys = `↑↓ choose${effortKeys ? " · ←→ effort" : ""} · Enter pick${this.scopes ? " · Tab " + this.scopes.labels[(this.scopes.index + 1) % this.scopes.labels.length].toLowerCase() : ""} · Esc close`;
     return card(t, { id: "picker-card", onWheel: (dy, cx) => { if (this.wheel(dy)) cx.notify(); }, onOutside: o.onOutside }).w_full().gap(4)
       .child(h_flex().px(6).pt(2).gap(8).items_center().child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(this.title))
         .when(Boolean(this.hint), (e) => e.child(div().text_size(11).text_color(t.dim).child(this.hint)))
         .child(div().id("picker-close").flex_none().cursor_pointer().text_color(t.dim).on_click((_e, cx) => { cx.stop_propagation(); actions("herdrchat_escape", cx); }).child(icon("x", 12))))
       .when(Boolean(this.scopes), (e) => e.child(this.scopeTabs(t)))
+      .when(Boolean(this.toolbar), (e) => e.child(this.toolbar(t)))
       .child(wrap)
       .when(!this.loading, (e) => e.child(v_flex().gap(1).children(list.map((it, k) => {
         const i = start + k;
         let row = h_flex().id(`pick-${i}`).h(ROW_H).px(8).gap(10).items_center().rounded(6).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.choose(i, cx); })
           .child(div().w(12).flex_none().child(it.current ? icon("check", 12).text_color(t.accent) : div()))
+          .when(this.kind === "model", (e) => e.child(!it.mark ? icon("cpu", 16).text_color(t.dim)
+            : (it.mark.monochrome ? svg(it.mark.path).text_color(t.foreground) : image(it.mark.path)).size(16).flex_none()))
           .child(div().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(it.label))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(it.detail ?? ""))
-          .when(Boolean(it.meta), (e) => e.child(div().flex_none().text_size(11.5).text_color(t.dim).child(it.meta)));
+          .when(Boolean(it.meta), (e) => e.child(div().flex_none().text_size(11.5).text_color(t.dim).child(it.meta)))
+          .when(Boolean(this.rowEnd), (e) => e.child(this.rowEnd(it, i, t)));
         if (i === this.sel) row = row.bg(t.selected);
-        return row;
+        const extra = this.belowRow?.(it, i, t);
+        return extra ? v_flex().child(row).child(extra) : row;
       }))))
       .when(this.loading || items.length === 0, (e) => e.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(this.loading ? "Loading…" : this.progress ? "Reading sessions…" : this.query ? "Nothing matches" : this.empty)))
       .child(div().px(8).text_size(10.5).text_color(t.dim).child(`${items.length}${more}${reading} · ${keys}`));

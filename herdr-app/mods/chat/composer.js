@@ -17,35 +17,39 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { alpha, baseName, fileChip, icon, spinner, thumbnail } from "./util.js";
-import { follow } from "./menus.js";
+import { follow, MODEL_PICKER_CONTEXT } from "./menus.js";
 import { keyHint } from "./shortcuts.js";
 import { PLATFORM } from "./platform.js";
 
-const CONTEXTS = ["HerdrChatMenu", "HerdrChatEmpty", "HerdrChatComposer", "HerdrChatAsk", "HerdrChatQuestions"];
 const CARDS = ["HerdrChatAsk", "HerdrChatQuestions"];
 const DIGITS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 export const ACTIONS = ["herdrchat_enter", "herdrchat_up", "herdrchat_down", "herdrchat_tab", "herdrchat_escape", "herdrchat_space", ...DIGITS.map((d) => `herdrchat_digit_${d}`)];
 
 // The composer's bindings in the app's keymap (keymap.js says when).
 export function bindComposerKeys(cx) {
+  const menus = ["HerdrChatMenu", MODEL_PICKER_CONTEXT];
+  const contexts = [...menus, "HerdrChatEmpty", "HerdrChatComposer", "HerdrChatAsk", "HerdrChatQuestions"];
   const b = [];
-  for (const ctx of CONTEXTS) {
+  for (const ctx of contexts) {
     // Sending (Enter steers, Alt+Enter queues a follow-up) is the `steer` and `followUp` shortcuts
     // (shortcuts.js), so the person can rebind them; in a menu and on an approval card Enter stays ours.
-    if (ctx === "HerdrChatMenu" || CARDS.includes(ctx)) b.push({ keystroke: "enter", action: "herdrchat_enter", context: `${ctx} > Input` });
+    if (menus.includes(ctx) || CARDS.includes(ctx)) b.push({ keystroke: "enter", action: "herdrchat_enter", context: `${ctx} > Input` });
     b.push({ keystroke: "escape", action: "herdrchat_escape", context: ctx });
     // An Input's own Esc (a picker's filter field) would win over the context around it.
     b.push({ keystroke: "escape", action: "herdrchat_escape", context: `${ctx} > Input` });
   }
   for (const ctx of CARDS) for (const d of DIGITS) b.push({ keystroke: d, action: `herdrchat_digit_${d}`, context: `${ctx} > Input` });
   // Handled by the composer (pasteKey) and the picker's search field (menus.js), the two fields in these contexts.
-  for (const ctx of CONTEXTS) for (const k of PLATFORM.pasteChords) b.push({ keystroke: k, action: "herdrchat_paste", context: `${ctx} > Input` });
+  for (const ctx of contexts) for (const k of PLATFORM.pasteChords) b.push({ keystroke: k, action: "herdrchat_paste", context: `${ctx} > Input` });
   b.push({ keystroke: "space", action: "herdrchat_space", context: "HerdrChatQuestions > Input" });
-  for (const ctx of ["HerdrChatMenu", "HerdrChatEmpty", ...CARDS]) {
+  for (const ctx of [...menus, "HerdrChatEmpty", ...CARDS]) {
     b.push({ keystroke: "up", action: "herdrchat_up", context: `${ctx} > Input` });
     b.push({ keystroke: "down", action: "herdrchat_down", context: `${ctx} > Input` });
   }
-  b.push({ keystroke: "tab", action: "herdrchat_tab", context: "HerdrChatMenu" });
+  for (const ctx of menus) b.push({ keystroke: "tab", action: "herdrchat_tab", context: ctx });
+  for (const key of ["left", "right"]) {
+    b.push({ keystroke: key, action: `herdrchat_${key}`, context: `${MODEL_PICKER_CONTEXT} > Input` });
+  }
   // The dialog card: Enter submits an input; Esc cancels (an editor keeps Enter).
   b.push({ keystroke: "enter", action: "herdrchat_dialog_enter", context: "HerdrChatDialog > Input" });
   b.push({ keystroke: "escape", action: "herdrchat_dialog_escape", context: "HerdrChatDialog" });
@@ -77,11 +81,12 @@ const THUMB = { w: 64, h: 48 };
 export class Composer {
   // `skills()`: the chat's skill commands, [{command, name}] (main.js).
   // `onRemoveChip(chip)`: an image chip's ✕.
-  constructor(cx, { onChange, onPasteOther, onRemoveChip, placeholder, skills }) {
+  constructor(cx, { onChange, onDraft, onPasteOther, onRemoveChip, placeholder, skills }) {
     this.ta = TextareaState.new({ placeholder: placeholder ?? "Message…" });
     this.ta.set_auto_grow(1, 10);
     this.skills = skills ?? (() => []);
     this.onRemoveChip = onRemoveChip;
+    this.onDraft = onDraft;
     this.value = "";
     this.cursor = 0; // where the last edit ended: the state has no getter for it
     this.chips = []; // {path (null: a paste still being saved), size, label, pending}: `size` as the host reads it (protocol.md v3.7), else null
@@ -95,6 +100,7 @@ export class Composer {
       this.cursor = editEnd(before, this.value);
       if (this.history && this.value !== this.history.text) this.history = null;
       this.pillTyped(before);
+      this.saveDraft();
       onChange?.(cx);
     });
     this.ta.on("focus", (_e, cx) => { this.focused = true; cx.notify(); });
@@ -116,12 +122,26 @@ export class Composer {
   }
 
   // The text, with its skill commands as pills.
-  set(text) {
-    const tokens = this.skillSpans(text);
+  set(text, tokens = this.skillSpans(text)) {
     this.ta.set_value(tokens.length ? { text, tokens } : text);
     this.value = text;
     this.cursor = text.length;
     this.ta.set_selected_range({ start: text.length, end: text.length });
+    this.saveDraft();
+  }
+
+  draftSnapshot() {
+    return { text: this.value, tokens: this.tokens(), images: this.chips.filter((ch) => ch.path)
+      .map(({ path, size, label }) => ({ path, size, label })) };
+  }
+
+  saveDraft() {
+    this.onDraft?.(this.draftSnapshot());
+  }
+
+  restoreDraft({ text, images, tokens }) {
+    this.chips = images.map((ch) => ({ ...ch, label: ch.label ?? baseName(ch.path), pending: false }));
+    if (text || this.chips.length) this.set(text, tokens);
   }
 
   // Where `/command` of a known skill stands as a word in `text`.
@@ -189,6 +209,7 @@ export class Composer {
     this.value = this.ta.value();
     this.cursor = start + skillToken(s).text.length + 1;
     this.menu = null;
+    this.saveDraft();
   }
 
   // `pending`: an image the host is still saving (main.js attachImage, pasteImage); it gets the thumbnail's
@@ -196,19 +217,23 @@ export class Composer {
   addChip(path, { pending = false, size = null, label = null } = {}) {
     const chip = { path, size, label: label ?? baseName(path), pending };
     this.chips.push(chip);
+    this.saveDraft();
     return chip;
   }
 
   removeChip(i) {
     const [ch] = this.chips.splice(i, 1);
-    if (ch) this.onRemoveChip?.(ch);
+    if (ch) {
+      this.saveDraft();
+      this.onRemoveChip?.(ch);
+    }
   }
 
   clear() {
-    this.set("");
     this.chips = [];
     this.menu = null;
     this.history = null;
+    this.set("");
   }
 
   context() {
@@ -274,7 +299,7 @@ export class Composer {
   }
 
   // The composer card (visual-v2.md §1): the text, image chips, then the
-  // footer row `c.footer` (model, thinking, context; statuses, ⋯) and the
+  // footer row `c.footer` (model/effort, subscription quotas, statuses) and the
   // send / stop button. `c` is the view's render context (cards.js).
   view(t, c) {
     this.drawn = [];

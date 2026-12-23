@@ -1,4 +1,6 @@
 # Run by sh/bash, also on Windows (Git Bash), where Git's default core.autocrlf=true would
 # check them out with CRLF and break them ($'\r'): LF everywhere.
 *.sh text eol=lf
+*.mjs text eol=lf
 bin/* text eol=lf
+tests/box/box text eol=lf

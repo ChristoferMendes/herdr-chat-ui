@@ -7,6 +7,7 @@
 #   ./install.sh --uninstall   undo it (running chats keep running until closed)
 #
 # Options:
+#   --mods-only        refresh the live mods and shell helpers; skip layout, keys and agent setup
 #   --no-layout        leave your layout alone (sub-agents then keep their TUI peek,
 #                      and only the "open" key is bound: the others need the layout)
 #   --take-agents-slot when another plugin's mod is in the layout's agents block,
@@ -69,7 +70,7 @@ HOST_ENTRY=herdr-chat-host SUB_ENTRY=herdr-chat-subagent
 ROOT="${HERDR_CHAT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 LINK="${HERDR_CHAT_LINK:-$ROOT}"
 # A release has the host and install scripts built to JS (no TypeScript, no npm install);
-# a clone runs the TypeScript itself (Node 24+).
+# a clone runs the TypeScript itself (Node 22.18+).
 if [ -f "$ROOT/host/main.js" ]; then EXT=js; else EXT=ts; fi
 INSTALL_CMD="${HERDR_CHAT_INSTALL_CMD:-./install.sh}"
 APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
@@ -80,7 +81,7 @@ MARK=".herdr-chat"
 say() { printf 'herdr-chat: %s\n' "$*"; }
 die() { printf 'herdr-chat: %s\n' "$*" >&2; exit 1; }
 
-UNINSTALL=0 LAYOUT=1 SUBAGENTS=1 TAKE=()
+UNINSTALL=0 LAYOUT=1 SUBAGENTS=1 MODS_ONLY=0 TAKE=()
 TPL_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 # Windows: herdr-core keeps its config in %APPDATA%/herdr-core (hc templates reads that folder).
 [ -z "$WIN" ] || [ -n "${XDG_CONFIG_HOME:-}" ] || TPL_DIR="$(cygpath -u "$APPDATA")/herdr-core/templates"
@@ -89,6 +90,7 @@ PROVIDERS="pi claude codex agy omp devin"
 while [ $# -gt 0 ]; do
   case "$1" in
     --uninstall) UNINSTALL=1 ;;
+    --mods-only) MODS_ONLY=1 ;;
     --key|--replace-pi-key) die "$1 is gone: the keys are in $STATE/keys.json, \"global\": {\"open\": \"cmd-i\", \"pi\": \"cmd-j p\"} (see herdr-app/mods/chat/KEYS.md)" ;;
     --no-layout) LAYOUT=0 ;;
     --take-agents-slot|--take-menu) TAKE+=("$1") ;;
@@ -122,6 +124,10 @@ if [ "$UNINSTALL" = 1 ]; then
   done
   ext="$PI_DIR/extensions/herdr-chat-lock.ts"
   if [ -f "$ext" ] && cmp -s "$ext" "$ROOT/extension/herdr-chat-lock.ts"; then rm -f "$ext"; say "removed $ext"; fi
+  for source in "$ROOT/bin/terminal-pane.mjs" "$ROOT/install/Enable-ShellChat.ps1"; do
+    dest="$STATE/$(basename "$source")"
+    if [ -f "$dest" ] && cmp -s "$source" "$dest"; then rm -f "$dest"; fi
+  done
   say "uninstalled (open chats keep running until their tabs close; chat records stay in $STATE)"
   exit 0
 fi
@@ -129,10 +135,10 @@ fi
 # --- requirements ------------------------------------------------------------------
 command -v hc >/dev/null || die "hc (herdr-core) not on PATH"
 NODE="$(command -v node || true)"; [ -n "$NODE" ] || die "node not on PATH"
-# package.json's engines: a clone's >= 24 (it runs TypeScript), a release's lower (built JS).
-NODE_MIN=$(sed -n 's/.*"node": *">= *\([0-9][0-9]*\).*/\1/p' "$ROOT/package.json" | head -1)
-"$NODE" -e 'process.exit(+process.versions.node.split(".")[0] >= +process.argv[1] ? 0 : 1)' "${NODE_MIN:-24}" ||
-  die "node >= ${NODE_MIN:-24} needed$([ "$EXT" = ts ] && echo " to install from a clone (it runs the TypeScript)"), have $("$NODE" --version) ($NODE)"
+# A clone runs TypeScript and needs import.meta.main. Releases bundle to JS.
+NODE_MIN=20; [ "$EXT" != ts ] || NODE_MIN=22.18
+"$NODE" -e 'const [a,b] = process.versions.node.split(".").map(Number); const [x,y=0] = process.argv[1].split(".").map(Number); process.exit(a > x || a === x && b >= y ? 0 : 1)' "$NODE_MIN" ||
+  die "node >= $NODE_MIN needed, have $("$NODE" --version) ($NODE)"
 VERSION=$("$NODE" -e 'process.stdout.write(require(process.argv[1]).version)' "$ROOT/package.json")
 # The agents on PATH (any of them will do), recorded for chats: a core terminal lacks the login PATH.
 AGENTS_FOUND=()
@@ -198,13 +204,15 @@ for m in "${MODS[@]}"; do
 done
 mkdir -p "$APP_HOME/mods"
 for m in "${MODS[@]}"; do
-  rm -rf "$APP_HOME/mods/$m"
-  mv "$STAGE/$m" "$APP_HOME/mods/$m"
+  "$NODE" "$ROOT/install/deploy.$EXT" "$STAGE/$m" "$APP_HOME/mods/$m"
   say "installed mods/$m"
 done
 
-# --- layout: a chat sub-agent's click opens the chat; new-chat's commands -------------
 mkdir -p "$STATE"
+cp "$ROOT/bin/terminal-pane.mjs" "$ROOT/install/Enable-ShellChat.ps1" "$STATE/"
+[ "$MODS_ONLY" = 0 ] || exit 0
+
+# --- layout: a chat sub-agent's click opens the chat; new-chat's commands -------------
 DIRECT=0
 # What the install changed, for the summary at the end.
 S_LAYOUT="left as it is (--no-layout)" S_NOTES="none (--no-subagents)" S_TEMPLATES="none (--no-subagents)" S_EXT="none (Pi isn't installed)"

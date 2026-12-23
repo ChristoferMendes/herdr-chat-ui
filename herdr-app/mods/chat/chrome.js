@@ -1,52 +1,45 @@
 // What sits around the composer (visual-v2.md §1, §4): the footer row's
-// controls (model and thinking chips, the context meter, the usage limits,
+// controls (model/effort chip, the subscription limits,
 // extension status chips with their "+N" popover), the widget trays, the queue
 // lanes, the plan strip, and the empty state's title.
 // Extension-agnostic: statuses and widgets are shown by key, as sent.
 
-import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Popover } from "gpui-base";
-import { MOD, alpha, count, icon, money, providerIcon, resetTime, spans, spansText } from "./util.js";
+import { div } from "gpui-kit";
+import { v_flex, h_flex, HoverCard, Popover } from "gpui-base";
+import { alpha, icon, money, providerIcon, resetTime, spans, spansText } from "./util.js";
 import { withKey } from "./shortcuts.js";
 import { planProgress, planSteps } from "./cards.js";
+import { fitQuota, isQuotaStatus, QUOTA_BAR_GAP, QUOTA_BAR_WIDTH, QUOTA_PADDING, QUOTA_WINDOW_GAP, quotaWindows } from "./quota.js";
 
 const STATUS_MAX = 28;
 // A text chip's width estimate (px), its text cut at `max` characters.
 const chipW = (text, max = Infinity) => Math.min(max, [...text].length) * 6.3 + 18;
-// How used a window is (the context, a usage limit): red past 90 %, amber past 75 %, else `base`.
-const usageColor = (pct, t, base) => (pct > 90 ? t.ansi1 : pct > 75 ? t.blocked : base);
+// Match the Pi footer's thresholds for remaining quota.
+const quotaColor = (remaining, t) => remaining >= 50 ? t.ansi2 : remaining >= 20 ? t.ansi3 : t.ansi1;
 
 // The footer's reserve right of its left-hand chips (the gap before the send button): the limits
 // and the statuses both fit inside what it leaves.
 const FOOTER_RESERVE = 40;
 
-// The usage limits that fit in `room` px: two ("5h 12% · week 57%"), the first and the most used
-// one (the first two when the most used is among them, so a third window at 95 % is never hidden
-// behind two calm ones), else the most used alone, else none.
-// {shown, text, w} or null.
-function fitLimits(limits, room) {
-  if (!limits.length) return null;
-  const most = limits.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a));
-  const two = limits.slice(0, 2).includes(most) ? limits.slice(0, 2) : [limits[0], most];
-  for (const shown of [two, [most]]) {
-    const text = shown.map((l) => `${l.label} ${Math.round(l.usedPercent)}%`).join(" · ");
-    const w = chipW(text);
-    if (w <= room) return { shown, text, w };
-  }
-  return null;
+function limitsTip(limits, account, now) {
+  const rows = limits.map((l) => `${l.label}: ${l.remainingPercent}% remaining, ${100 - l.remainingPercent}% used${l.resetsAt ? `, resets ${resetTime(l.resetsAt, now)}` : ""}`);
+  return [`${account} subscription quota`, ...rows].join(" · ");
 }
 
-// The limits chip's tooltip: where the numbers come from (the agent that reported them), then
-// each window with how used it is and when it starts over.
-//   "Usage limits from Claude Code · 5h: 12% used, resets 14:32 · week: 57% used, resets Fri 10:00"
-function limitsTip(limits, agent, now) {
-  const rows = limits.map((l) => `${l.label}: ${Math.round(l.usedPercent)}% used${l.resetsAt ? `, resets ${resetTime(l.resetsAt, now)}` : ""}`);
-  return [`Usage limits from ${agent}`, ...rows].join(" · ");
+function quotaTrack(remaining, color, width, height, motionId) {
+  return div().w(width).h(height).rounded(height / 2).bg(alpha(color, 0.20)).overflow_hidden().flex_none()
+    .child(div().h_full().w(width * remaining / 100).rounded(height / 2).bg(color)
+      .when(Boolean(motionId), (e) => e.id(motionId).transition("width", { duration: 200, easing: "ease-out" })));
 }
 
-function ring(pct, t) {
-  const p = Math.max(0, Math.min(100, Math.round((pct ?? 0) / 5) * 5));
-  return svg(`mods/${MOD}/icons/ring/${p}.svg`).size(14).flex_none().text_color(usageColor(pct, t, t.muted));
+function quotaMeter(window, fit, t) {
+  const { remainingPercent, label } = window;
+  const key = window.id ?? label;
+  const color = quotaColor(remainingPercent, t);
+  return h_flex().id(`quota-window-${key}`).items_center().gap(QUOTA_BAR_GAP).flex_none()
+    .when(fit.labels, (e) => e.child(div().text_color(t.dim).child(label)))
+    .child(quotaTrack(remainingPercent, color, fit.barWidth ?? QUOTA_BAR_WIDTH, 5, `quota-fill-${key}`))
+    .when(fit.values, (e) => e.child(div().text_color(color).child(`${remainingPercent}%`)));
 }
 
 function chipEl(id, t, { tip, onClick, active } = {}) {
@@ -62,90 +55,107 @@ function surface(t) {
   return v_flex().p(4).gap(1).rounded(10).border_1().border_color(t.border).bg(t.popover).shadow_md();
 }
 
+function quotaResetIn(resetsAt, now) {
+  const minutes = Math.floor((resetsAt - now) / 60_000);
+  if (minutes < 1) return "< 1m";
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+function quotaCard(limits, account, now, t) {
+  return surface(t).p(12).gap(10)
+    .child(h_flex().gap(7).items_center().text_size(12).font_semibold().text_color(t.foreground)
+      .child(icon("circle-half", 14).text_color(t.accent)).child(`${account} subscription quota`))
+    .children(limits.map(({ label, remainingPercent, usedPercent, resetsAt }, i) => {
+      const color = quotaColor(remainingPercent, t);
+      const title = label === "5h" ? "5-hour limit" : label === "week" || label === "7d" ? "Weekly limit" : label;
+      return v_flex().gap(5).when(i > 0, (e) => e.pt(9).border_t_1().border_color(t.border))
+        .child(h_flex().justify_between().items_center().gap(10).text_size(12)
+          .child(div().text_color(t.foreground).child(title))
+          .child(h_flex().items_center().gap(4).flex_none()
+            .child(div().text_color(color).font_semibold().child(`${remainingPercent}%`))
+            .child(div().text_size(11).text_color(t.muted).child("remaining"))))
+        .child(quotaTrack(remainingPercent, color, 218, 6))
+        .child(h_flex().justify_between().items_center().gap(6).text_size(11).text_color(t.muted)
+          .child(div().child(`${usedPercent}% used`))
+          .when(Boolean(resetsAt), (e) => e.child(div().child(`Resets in ${quotaResetIn(resetsAt, now)}`))))
+        .when(Boolean(resetsAt), (e) => e.child(h_flex().items_center().gap(5).text_size(11).text_color(t.dim)
+          .child(icon("clock", 11).text_color(t.dim)).child(resetTime(resetsAt, now))));
+    }));
+}
+
 // The composer footer's controls, left to right. `v` is the view (main.js).
 // `width`: the room left of the send button. Narrow columns get narrower
 // chips, never an overlap with the button (the row also clips):
-//   xs (< 200 px, a ~240 px column): icons only (labels in the tooltips), every status in "+N";
-//   sm (< 300 px): the model's short name, the level, a mode icon, no chevrons, every status in "+N";
-//   md (< 520 px): shorter names, no cost; statuses as they fit;  full: everything.
-// As the footer narrows, the usage limits go first (two windows, then the most used one, then
-// none: fitLimits), then the cost (md), and the context meter last (a bare ring from sm). Extension
-// statuses take what's left after all of them, the rest in "+N".
+// The model name shortens before its effort does. Permission mode becomes an icon
+// in narrow panes, and the quota chip fits as many windows as it can.
 export function footerTier(width) {
   return width < 200 ? "xs" : width < 300 ? "sm" : width < 520 ? "md" : "full";
 }
 
 export function footerControls(v, t, { width }) {
   const s = v.store.state;
-  const caps = s.capabilities ?? null; // what this agent can do (null until the host says)
+  const caps = s.capabilities ?? null;
   const tier = footerTier(width);
   v.footerTier = tier;
   const drawn = []; // the chips drawn, by name (the dump: footerChips)
-  const tiny = tier === "xs";
+  const tiny = width < 150;
   const left = [];
-  const name = s.model?.name ?? s.model?.id ?? "Model";
+  const model = v.liveModel();
+  const name = model?.name ?? model?.id ?? "Model";
   const provider = v.providerId();
-  const small = tiny || tier === "sm";
-  const chevron = () => (small ? div() : icon("chevron-down", 11).text_color(t.dim));
-  const modelTip = withKey(`${v.providerName()}${s.model ? ` · ${name} (${s.model.provider}/${s.model.id})` : ""} · /model`, "model");
+  const small = width < 300;
+  const effort = (caps?.thinkingLevels?.length ?? 0) > 1 && s.thinking
+    ? (s.thinking === "xhigh" ? "XHigh" : s.thinking[0].toUpperCase() + s.thinking.slice(1)) : "";
+  const label = small ? shortModel(name) : name;
+  const nameMax = tiny ? 0 : tier === "xs" ? 70 : tier === "sm" ? 95 : tier === "md" ? 120 : 180;
+  const modelTip = withKey(`${v.providerName()}${model ? ` · ${name} (${model.provider}/${model.id})` : ""}${effort ? ` · Effort: ${effort}` : ""} · /model`, "model");
   left.push(chipEl("chip-model", t, { tip: modelTip, onClick: (_e, cx) => v.control("chip:model", cx) }).when(tiny, (e) => e.px(6))
     .child(providerIcon(provider, 13))
-    .when(!tiny, (e) => e.child(div().max_w(tier === "sm" ? 72 : tier === "md" ? 120 : 180).truncate().child(tier === "sm" ? shortModel(name) : name)))
-    .child(chevron()));
+    .when(!tiny, (e) => e.child(div().max_w(nameMax).truncate().child(label)))
+    .when(Boolean(effort), (e) => e.child(div().flex_none().text_color(t.dim).child(effort)))
+    .when(!small, (e) => e.child(icon("chevron-down", 11).text_color(t.dim))));
   drawn.push("model");
-  const thinkingChip = caps?.thinkingLevels?.length > 0;
-  const level = s.thinking ?? "default";
-  if (thinkingChip) {
-    left.push(chipEl("chip-thinking", t, { tip: withKey(withKey(`Thinking level: ${level} · /thinking`, "effort"), "cycleEffort"), onClick: (_e, cx) => v.control("chip:thinking", cx) }).when(tiny, (e) => e.px(6))
-      .child(icon("sparkles", 12.5)).when(!tiny, (e) => e.child(level)).child(chevron()));
-    drawn.push("thinking");
-  }
+  let chipsW = (tiny ? 25 : 35 + Math.min(label.length * 6.5, nameMax)) + (effort ? 6 + effort.length * 6.5 : 0) + (small ? 0 : 17);
   const modes = caps?.permissionModes ?? [];
   if (modes.length) {
     const m = modes.find((x) => x.id === s.permissionMode);
     const label = m?.label ?? s.permissionMode ?? "mode";
-    const iconOnly = tier === "xs" || tier === "sm";
+    // Leave room for the account's quota before spelling out the permission mode.
+    const iconOnly = tier !== "full";
     left.push(chipEl("chip-permission", t, { tip: withKey(withKey(`${label}: ${m?.description ?? "Permission mode"} · click to change`, "mode"), "cycleMode"), onClick: (_e, cx) => v.control("chip:permission", cx) })
-      .when(iconOnly, (e) => e.px(6))
-      .child(icon("shield", 12.5)).when(!iconOnly, (e) => e.child(div().max_w(tier === "md" ? 80 : 120).truncate().child(label))).child(chevron()));
+      .when(iconOnly, (e) => e.px(6)).child(icon("shield", 12.5))
+      .when(!iconOnly, (e) => e.child(div().max_w(120).truncate().child(label)).child(icon("chevron-down", 11).text_color(t.dim))));
+    chipsW += iconOnly ? 27 : 54 + Math.min(label.length * 6.5, 120);
     drawn.push("permission");
   }
-  const u = s.usage;
-  const showCost = v.costShown();
-  const cost = !showCost || tier !== "full" ? null : u?.cost ?? null;
-  if (u && (u.percent != null || cost != null)) {
-    const win = u.contextWindow ?? s.model?.contextWindow ?? null;
-    const tip = [
-      u.percent != null ? `${Math.round(u.percent)}% of the context window` : null,
-      u.contextTokens != null ? `${count(u.contextTokens)}${win ? ` / ${count(win)}` : ""} tokens` : null,
-      (showCost ? u?.cost ?? null : null) != null ? `${money(u.cost)} this session` : null,
-    ].filter(Boolean).join(" · ");
-    left.push(chipEl("chip-context", t, { tip }).when(tiny, (e) => e.px(6))
-      .when(u.percent != null, (e) => e.child(ring(u.percent, t)).when(!small, (x) => x.child(div().text_size(11.5).child(`${Math.round(u.percent)}%`))))
-      .when(cost != null, (e) => e.child(div().text_size(11.5).text_color(t.dim).child(money(cost)))));
-    drawn.push("context", ...(cost != null ? ["cost"] : []));
-  }
-  // The chips before the limits, their width estimated (a chip added before them adds its own).
-  const chipsW = 20 + Math.min(name.length * 6.8, tier === "md" ? 120 : 180) + 46 + (thinkingChip ? 80 : 0) + (modes.length ? (tier === "md" ? 80 : 100) : 0) + (u ? (cost != null ? 90 : 50) : 0);
-  // The account's usage limits (a subscription's windows, as the agent reports them: protocol.md
-  // v3.11), those not reset yet. The full tier only, as many as fit after the chips before them
-  // (fitLimits): they go before the cost and the context. Coloured by the most used window (always
-  // one of those shown), as the ring is. settings.json `"limits": false` hides them.
   const now = Date.now();
-  const limits = tier !== "full" || !v.limitsShown() ? [] : (s.limits ?? []).filter((l) => !l.resetsAt || l.resetsAt > now);
-  const fit = fitLimits(limits, width - chipsW - FOOTER_RESERVE);
-  v.footerLimits = null; // (the dump: the chip's text and tooltip)
+  const limits = v.limitsShown() ? quotaWindows(s, provider, now) : [];
+  const fit = fitQuota(limits, width - chipsW - (tiny ? 6 : FOOTER_RESERVE));
+  v.footerLimits = null;
   if (fit) {
-    const top = Math.max(...limits.map((l) => l.usedPercent));
-    const tip = limitsTip(limits, v.providerName(), now);
-    left.push(chipEl("chip-limits", t, { tip }).text_size(11.5).text_color(usageColor(top, t, t.dim)).child(fit.text));
+    const account = provider !== "pi" ? v.providerName() : model?.provider === "anthropic" ? "Claude" : "Codex";
+    const tip = limitsTip(limits, account, now);
+    left.push(HoverCard.new("quota-details").anchor("bottom_left").open_delay(350).close_delay(150)
+      .trigger(chipEl("chip-limits", t).accessibility_label(tip).px(QUOTA_PADDING).gap(QUOTA_WINDOW_GAP).text_size(11.5)
+        .on_hover((hovered, cx) => { if (hovered) cx.notify(); })
+        .children(fit.shown.map((w) => quotaMeter(w, fit, t))))
+      .content(quotaCard(limits, account, now, t)));
+    chipsW += fit.width;
     drawn.push("limits");
-    v.footerLimits = { text: fit.text, tip };
+    const text = fit.labels ? fit.shown.map((w) => fit.values ? `${w.label} ${w.remainingPercent}%` : w.label).join(" · ") : "";
+    v.footerLimits = { text, tip };
+  }
+  const cost = v.costShown() && tier === "full" ? s.usage?.cost : null;
+  if (cost != null && chipW(money(cost)) <= width - chipsW - FOOTER_RESERVE) {
+    left.push(chipEl("chip-cost", t, { tip: `${money(cost)} this session` }).text_size(11.5).text_color(t.dim).child(money(cost)));
+    chipsW += chipW(money(cost));
+    drawn.push("cost");
   }
   v.footerChips = drawn;
   // Statuses: as many chips as fit, then "+N".
-  const leftW = chipsW + (fit ? fit.w : 0);
-  let room = tier === "xs" || tier === "sm" ? 0 : Math.max(0, width - leftW - FOOTER_RESERVE);
+  let room = small ? 0 : Math.max(0, width - chipsW - FOOTER_RESERVE);
   const list = caps?.extensionUi === false ? [] : v.visibleStatuses();
   const shown = [];
   for (const x of list) {
@@ -183,7 +193,7 @@ function shortModel(name) {
 }
 
 function statusesPopover(v, t) {
-  const all = v.store.state.statuses.filter((x) => spansText(x.spans).trim());
+  const all = v.store.state.statuses.filter((x) => !isQuotaStatus(x.key) && spansText(x.spans).trim());
   const hidden = new Set(v.hiddenStatuses().map((x) => x.key));
   const rows = all.filter((x) => v.showHidden || !hidden.has(x.key)).map((x) => {
     const off = hidden.has(x.key);
@@ -332,5 +342,5 @@ export function emptyState(v, t) {
     .child(h_flex().gap(10).items_center().text_color(t.foreground)
       .child(providerIcon(v.providerId(), 26))
       .child(div().text_size(28).font_semibold().child(v.providerName())))
-    .child(div().text_size(12.5).text_color(t.dim).child(cwd));
+    .child(div().h(18).max_w_full().truncate().text_size(12.5).text_color(t.dim).child(cwd));
 }

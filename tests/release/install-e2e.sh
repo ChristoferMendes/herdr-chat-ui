@@ -7,7 +7,7 @@
 # Builds two release archives (this tree as package.json's version, and as the next patch),
 # then, the way the curl one-liner runs it (install.sh on stdin, `sh -s --`):
 #   1. installs the first from --from <archive>: the files land, the chat's host
-#      is …/herdr-chat/current/bin/herdr-chat-host, `current` is that version, the
+#      is …/herdr-chat-ui/current/bin/herdr-chat-host, `current` is that version, the
 #      summary names the layout, notes, templates, extension and keys;
 #   2. the unpacked mods pass `herdr-app check`; the installed host (built JS, on
 #      the node the install found) serves fake-pi and answers one prompt;
@@ -94,7 +94,7 @@ HOST_PID=
 # The host, and the core `herdr-app check` started for the scratch home.
 cleanup() { [ -z "$HOST_PID" ] || kill "$HOST_PID" 2>/dev/null || true; "$HC_BIN" server stop >>"$LOG" 2>&1 || true; }
 trap cleanup EXIT
-BASE="$HOME/.local/share/herdr-chat"
+BASE="$HOME/.local/share/herdr-chat-ui"
 # The one-liner's shape: the script on stdin, from a folder that isn't a clone.
 oneliner() { (cd "$D/work" && sh -s -- "$@" <"$REPO/install.sh"); }
 

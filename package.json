@@ -1,26 +1,26 @@
 {
-  "name": "herdr-chat",
-  "version": "0.8.0",
+  "name": "herdr-chat-ui",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
-  "description": "Native GUI chat for Pi, Claude Code and Codex in the Herdr desktop app",
+  "description": "Native chat for Pi, Claude Code, Codex, Antigravity, omp and Devin in Herdr",
   "license": "MIT",
   "author": "Adam Chmara",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ChmaraX/herdr-chat.git"
+    "url": "git+https://github.com/ChristoferMendes/herdr-chat-ui.git"
   },
-  "homepage": "https://github.com/ChmaraX/herdr-chat#readme",
+  "homepage": "https://github.com/ChristoferMendes/herdr-chat-ui#readme",
   "bugs": {
-    "url": "https://github.com/ChmaraX/herdr-chat/issues"
+    "url": "https://github.com/ChristoferMendes/herdr-chat-ui/issues"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=22.18"
   },
   "herdr": {
     "tested": {
-      "app": "0.1.14",
-      "core": "0.1.19"
+      "app": "0.1.21",
+      "core": "0.1.23"
     },
     "minimum": {
       "app": "0.1.12",
@@ -36,6 +36,7 @@
     "host/",
     "install/",
     "install.sh",
+    "install.ps1",
     "herdr-app/mods/",
     "extension/",
     "LICENSE",
@@ -43,7 +44,8 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node --test --test-concurrency=4 'tests/host/*.test.ts'",
+    "test": "node --test --test-concurrency=4 \"tests/host/*.test.ts\"",
+    "test:chat-ui": "node --test tests/chat-ui.test.mjs",
     "test:built": "HERDR_CHAT_TEST_HOST=\"dist/herdr-chat-$npm_package_version/host/main.js\" npm test",
     "test:install": "tests/release/install-e2e.sh",
     "typecheck": "tsc --noEmit -p .",

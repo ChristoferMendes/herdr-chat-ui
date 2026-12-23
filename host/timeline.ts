@@ -199,10 +199,10 @@ export class Timeline {
     return this.byId.get(id);
   }
 
-  addUser(raw: string, images: number, source: UserSource, sender?: string, ts = Date.now(), blocks: ImageBlock[] = [], skills?: SkillRef[]): UserItem {
+  addUser(raw: string, images: number, source: UserSource, sender?: string, ts = Date.now(), blocks: ImageBlock[] = [], skills?: SkillRef[], clientItem?: string): UserItem {
     this.carry = {};
     const { text, from } = senderOf(raw, source, sender);
-    const item = this.add<UserItem>({ id: newId("u"), kind: "user", ts, text: bounded(text), images: Math.max(images, blocks.length), source, ...(from ? { from } : {}), ...(skills?.length ? { skills } : {}) });
+    const item = this.add<UserItem>({ id: clientItem && !this.byId.has(clientItem) ? clientItem : newId("u"), kind: "user", ts, text: bounded(text), images: Math.max(images, blocks.length), source, ...(from ? { from } : {}), ...(skills?.length ? { skills } : {}) });
     if (!item.parent) {
       this.turnStart = { userId: item.id, plan: this.plan, marker: this.turnMarker };
       this.turnMarker = null;

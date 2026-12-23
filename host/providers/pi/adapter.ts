@@ -3,6 +3,8 @@
 // the core's commands. The settle fallback (a `get_state` probe after a quiet
 // spell) lives here because it is Pi's.
 import { basename, dirname } from "node:path";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { PiProcess } from "./rpc.ts";
 import { execFileResolved, resolveCommand, withEnv } from "../../process.ts";
 import type { PiRecord, Oversized } from "./rpc.ts";
@@ -27,7 +29,19 @@ const typed = (text: string) => {
 
 type Rec = Record<string, any>;
 
-export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"];
+export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+// This module can run as source or bundled into host/main.js.
+const quotaExtension = ["../../../extension/herdr-chat-quota.ts", "../extension/herdr-chat-quota.ts"]
+  .map((relative) => fileURLToPath(new URL(relative, import.meta.url))).find((file) => existsSync(file));
+
+export function piModelEffortLevels(model: Rec): string[] {
+  if (model?.reasoning !== true) return [];
+  return PI_THINKING_LEVELS.filter((level) => {
+    const mapped = model.thinkingLevelMap?.[level];
+    return mapped !== null && (level !== "max" && level !== "xhigh" || mapped !== undefined || level === "xhigh" && !model.thinkingLevelMap);
+  });
+}
 
 function str(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
@@ -199,7 +213,8 @@ export class PiAdapter implements ProviderAdapter {
     this.host = host;
     this.unechoed = [];
     this.queueOurs = false;
-    const args = ["--mode", "rpc", ...this.opts.args, ...(session ? ["--session", session] : [])];
+    const quota = quotaExtension && process.env.HERDR_CHAT_PI_QUOTA !== "0" ? ["--extension", quotaExtension] : [];
+    const args = ["--mode", "rpc", ...quota, ...this.opts.args, ...(session ? ["--session", session] : [])];
     host.log(`spawn ${this.opts.command} ${args.join(" ")}`);
     const env = { ...process.env, HERDR_CHAT_HOST: "1" };
     const pi = new PiProcess({ command: this.opts.command, args, cwd: this.opts.cwd, env });
@@ -236,14 +251,14 @@ export class PiAdapter implements ProviderAdapter {
 
   private applyState(st: Rec): void {
     const model = mapModel(st.model);
-    if (model) this.emitModel(model);
+    if (model) this.emitModel(model, st.model);
     if (typeof st.thinkingLevel === "string") this.emit({ type: "thinking", level: st.thinkingLevel });
     this.emit({ type: "session", file: typeof st.sessionFile === "string" ? st.sessionFile : null, name: typeof st.sessionName === "string" ? st.sessionName : null });
   }
 
-  private emitModel(model: ModelInfo): void {
+  private emitModel(model: ModelInfo, raw: Rec): void {
     this.emit({ type: "model", model });
-    this.emit({ type: "capabilities", capabilities: { images: model.input.includes("image") } });
+    this.emit({ type: "capabilities", capabilities: { images: model.input.includes("image"), thinkingLevels: piModelEffortLevels(raw) } });
   }
 
   private async refreshState(): Promise<void> {
@@ -624,7 +639,7 @@ export class PiAdapter implements ProviderAdapter {
     const list = Array.isArray(d?.models) ? d.models : [];
     return list.map((m: Rec) => ({
       provider: String(m.provider), id: String(m.id), name: String(m.name ?? m.id), reasoning: m.reasoning === true,
-      enabled: modelEnabled(enabled, String(m.provider), String(m.id)),
+      thinkingLevels: piModelEffortLevels(m), enabled: modelEnabled(enabled, String(m.provider), String(m.id)),
     }));
   }
 
@@ -696,7 +711,7 @@ export class PiAdapter implements ProviderAdapter {
   async setModel(provider: string, id: string): Promise<void> {
     const m = (await this.require().request("set_model", { provider, modelId: id }, 30_000)) as Rec;
     const model = mapModel(m);
-    if (model) this.emitModel(model);
+    if (model) this.emitModel(model, m);
     await this.refreshState();
   }
 

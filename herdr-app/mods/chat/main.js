@@ -28,7 +28,7 @@
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { agents, appHome, closeOverlay, readTextFile, focused, hc, home, nextCommand, notify, openOverlay, panes, props, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow } from "herdr";
+import { agents, appHome, checking, closeOverlay, exec, readTextFile, focused, hc, home, nextCommand, notify, openOverlay, panes, props, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow } from "herdr";
 import { modPanes, readDoc } from "./place.js";
 import { getDoc, hideHost, locate } from "./hostpane.js";
 import { SHORTCUTS, actionName, chordOf, errors as keyErrors, keyHint, loadShortcuts, shortcuts, withKey } from "./shortcuts.js";
@@ -43,7 +43,12 @@ import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLab
 import { openFile } from "./files.js";
 import { linkTarget } from "./links.js";
 import { Composer } from "./composer.js";
+import { DraftJournal } from "./drafts.js";
 import { Picker, menuView, slashItems, wheel as wheelMenu } from "./menus.js";
+import { ModelPicker } from "./model-picker.js";
+import { isQuotaStatus } from "./quota.js";
+import { modelPreferences, modelRef, saveModelPreference } from "./model-prefs.js";
+import { permissionPreference, savePermissionPreference } from "./permission-prefs.js";
 import { DialogCard } from "./dialogs.js";
 import { Debug } from "./debug.js";
 import { Updater, quiet } from "./update.js";
@@ -59,11 +64,6 @@ const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before t
 let VIEWS = 0;
 
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
-
-// A model provider's name for the model picker's scope tabs: its id with the dashes
-// out. The agent names its providers (two Claude Code logins are two providers, so an
-// account is a tab); the mod names none of them.
-const modelTab = (p) => p.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
 export default class HerdrChat extends View {
   init(_props, cx) {
@@ -88,6 +88,9 @@ export default class HerdrChat extends View {
     this.provider = p.provider ?? null; // an id of PROVIDERS; null: the registry's, else DEFAULT_PROVIDER
     this.cwd = p.cwd || null;
     this.store = new Store();
+    this.launchQueue = [];
+    this.launchSending = null;
+    this.launchReady = false;
     this.timeline = new Timeline("herdr-chat-timeline", uiScale);
     this.expanded = new Set();
     this.full = new Map();
@@ -115,8 +118,12 @@ export default class HerdrChat extends View {
     this.widthPt = 0; // the chat's width as reported (window pt); `width` is in layout px
     this.homeDir = home();
     this.prefs = loadPrefs();
-    this.place = null; // {pane, tab, space}: this chat's own pane, from the layout document (place.js)
-    this.placeFrom = null; // "doc" | "guess" (no document to read)
+    this.shellReturn = p.shellReturn ?? null;
+    const origin = this.shellReturn;
+    this.pendingShellFolder = Number.isFinite(origin?.probeAt) && !this.cwd ? origin : null;
+    this.place = origin && panes().some((x) => x.pane === origin.pane && x.mod === MOD)
+      ? { pane: origin.pane, tab: origin.tab, space: origin.space } : null;
+    this.placeFrom = this.place ? "doc" : null;
     this.hide = null; // the host's pane in the layout document: {terminal, pane, hidden, …} (keepHostHidden)
     this.fallback = null; // {terminal, reason, at}: the hidden flag can't be written, the pane is 0 px instead
     this.debug = new Debug(cx, this.peekMode ? `${this.chat}.peek` : this.chat, () => this.dump(), () => {
@@ -133,7 +140,9 @@ export default class HerdrChat extends View {
       this.debug.mark();
       cx.notify();
     });
+    this.drafts = p.chat && !checking() ? new DraftJournal(localStorage, p.chat) : null;
     this.composer = new Composer(cx, {
+      onDraft: (draft) => this.draftWrite((journal) => journal.save(draft)),
       placeholder: `Message ${PROVIDER_NAMES[this.provider ?? DEFAULT_PROVIDER] ?? "the agent"}…`,
       onChange: (cx) => { this.updateMenu(cx); this.debug.mark(); cx.notify(); },
       onPasteOther: (cx) => this.pasteImage(cx),
@@ -141,6 +150,11 @@ export default class HerdrChat extends View {
       // A paste still being saved has no file yet: pasteImage detaches the one that comes.
       onRemoveChip: (ch) => { if (ch.path) this.req("detach_image", { path: ch.path }).catch(() => {}); },
       skills: () => this.commandList().filter((c) => c.source === "skill").map((c) => ({ command: c.name, name: c.name.replace(/^skill:/, "") })),
+    });
+    this.draftWrite((journal) => {
+      const recovered = journal.recover();
+      this.composer.restoreDraft(recovered);
+      if (recovered.interrupted) this.flash("Recovered a draft from an interrupted send. Check the conversation before resending.", cx);
     });
     this.conn = new Connection({
       chat: this.chat,
@@ -151,17 +165,19 @@ export default class HerdrChat extends View {
       // Continue as chat on a top-level Pi TUI (new-chat's continueInPlace): its pid, model and thinking.
       handOver: p.afterPid ? { pid: p.afterPid, model: p.model ?? null, thinking: p.thinking ?? null } : null,
       attachOnly: Boolean(this.sub),
-      place: () => this.findPlace(),
+      place: () => this.leavingChat || this.pendingShellFolder ? null : this.findPlace(),
       onRecord: (rec, cx) => this.onRecord(rec, cx),
       onFlush: (cx) => { this.debug.mark(); cx.notify(); },
-      onChange: (cx) => { this.debug.mark(); cx.notify(); },
+      onChange: (cx) => { this.syncLaunch(cx); this.debug.mark(); cx.notify(); },
       log: (m) => this.log(m),
     });
     if (!this.cwd) this.cwd = p.cwd ?? null;
     this.updater = new Updater({ sub: Boolean(this.sub), log: (m) => this.log(m) }); // a host older than the install (update.js)
     cx.spawn(async (cx) => { await this.updater.load(); this.debug.mark(); cx.notify(); });
     this.conn.start(cx);
+    this.resolveShellFolder(cx);
     this.commands(cx);
+    this.publishHeader();
     // Data, not animation: where the host pane is, a TUI that finished, a
     // dialog's countdown. Cheap when nothing changed (no notify).
     cx.timer.every(400, (cx) => this.tick(cx));
@@ -175,10 +191,29 @@ export default class HerdrChat extends View {
       if (!term || (this.hide?.terminal === term.address && this.hide.hidden === true && term.labels?.["herdr.tab"])) return;
       this.keepHostHidden(this.myPane(), cx);
     });
-    this.composer.focus();
-    cx.timer.after(400, () => this.composer.focus());
+    if (this.peekMode || this.myPane()?.pane === focused()?.pane && focused()?.pane) this.composer.focus();
+    // The pane's focus may land after its first paint. Retry immediately once
+    // it is mounted, without stealing focus from a picker or a different pane.
+    for (const delay of [16, 80, 400]) cx.timer.after(delay, () => {
+      const pane = this.myPane()?.pane;
+      if (!this.composer.focused && !this.picker && !this.store.state.dialog
+        && (this.peekMode || (pane && pane === focused()?.pane))) this.focusInput();
+    });
     // The right-click menu's Open as a chat tab (chat-menu): straight on to the tab.
     if (this.peekMode && p.then === "tab") this.openAsTab(cx);
+  }
+
+  draftWrite(change) {
+    if (!this.drafts) return true;
+    try {
+      change(this.drafts);
+      this.draftWarning = false;
+      return true;
+    } catch {
+      if (!this.draftWarning) notify({ level: "warning", title: "Chat draft not saved", body: "Keep this chat open and copy your draft before reloading." });
+      this.draftWarning = true;
+      return false;
+    }
   }
 
   log(m) {
@@ -276,6 +311,7 @@ export default class HerdrChat extends View {
   // The Herdr tab follows the chat's name while nobody renamed it: only when
   // it's still the agent's id (the launcher's) or the name we gave it last.
   renameTab() {
+    if (this.shellReturn) return; // a chat taking over a shell keeps its existing tab label
     const me = this.myPane();
     const name = this.displayName();
     if (!me || name === "New chat") return;
@@ -291,6 +327,18 @@ export default class HerdrChat extends View {
 
   myPane() {
     return this.place ? panes().find((p) => p.pane === this.place.pane) ?? null : null;
+  }
+
+  publishHeader() {
+    const pane = this.place?.pane;
+    if (!pane || this.peekMode) return;
+    const s = this.store.state;
+    const next = { chat: this.chat, provider: this.providerId(), name: this.providerName(), cwd: s.cwd || this.cwd || "",
+      tui: !this.sub && s.capabilities?.tui !== false, status: s.dialog ? "blocked" : this.working() ? "working" : null };
+    const key = `chat.header.${pane}`;
+    const previous = shared(key);
+    if (!previous || Object.keys(next).some((k) => previous[k] !== next[k])) setShared(key, next);
+    this.headerPane = pane;
   }
 
   hostPane() {
@@ -342,7 +390,10 @@ export default class HerdrChat extends View {
     if (!entered || this.peekMode) return;
     const ours = () => Boolean(appWindow()?.active) && this.myPane()?.pane === focused()?.pane
       && !this.handoff && !this.editorTerm && this.store.state.phase !== "handoff";
-    cx.spawn(async (cx) => this.refocus(cx, ours));
+    cx.spawn(async (cx) => {
+      if (ours()) this.focusInput();
+      this.refocus(cx, () => ours() && !this.composer.focused);
+    });
   }
 
   focusInput() {
@@ -355,6 +406,9 @@ export default class HerdrChat extends View {
 
   tick(cx) {
     if (!this.peekMode && !this.findPlace()) this.lookupPlace(cx);
+    if (this.pendingShellFolder && !this.leavingChat && this.conn.status !== "failed") this.resolveShellFolder(cx);
+    this.syncLaunch(cx);
+    this.publishHeader();
     this.applyZoom();
     if (this.store.loaded && !this.sub) this.renameTab();
     const me = this.myPane();
@@ -440,6 +494,7 @@ export default class HerdrChat extends View {
   // on the same session (the registry keeps it). Only once the place is
   // certain (the layout document). The new host gets a new hidden pane.
   healHost(cx) {
+    if (this.leavingChat) return false;
     // The old host, shutting down, can still take a reconnect (its welcome clears
     // autoStart): once its terminal has ended, start the new one for certain.
     const hl = this.healing;
@@ -521,6 +576,7 @@ export default class HerdrChat extends View {
   // the tab shows (30 s when it doesn't), and written only when the tab is quiet. If the flag can't be written or
   // doesn't stick, the pane is resized to 0 px instead (fallbackHide).
   keepHostHidden(me, cx) {
+    if (this.leavingChat) return;
     const term = this.conn.hostTerminal();
     if (!me || !term || this.placeFrom !== "doc" || !this.place) return;
     let h = this.hide;
@@ -544,6 +600,7 @@ export default class HerdrChat extends View {
     cx.spawn(async (cx) => {
       try {
         const { value } = await getDoc();
+        if (this.leavingChat) return;
         const at = locate(value, this.chat, term.address);
         h.checkedAt = Date.now();
         const was = h.hidden;
@@ -840,6 +897,7 @@ export default class HerdrChat extends View {
       });
     } else if (rec.t === "snapshot") {
       this.store.snapshot(rec);
+      this.stateConnection = this.conn.connects;
       this.loadedAt = Date.now();
       if (!this.cwd) this.cwd = this.store.state.cwd;
       this.full.clear();
@@ -868,6 +926,7 @@ export default class HerdrChat extends View {
 
   afterState(cx) {
     const s = this.store.state;
+    this.publishHeader();
     // A permission or questions card leaves the keyboard in the composer
     // (number keys, Enter and Esc answer while it's empty).
     this.dialog.sync(s.dialog);
@@ -884,6 +943,167 @@ export default class HerdrChat extends View {
     // The strip's steps stay open while the same plan is on, not for the next one.
     if (!samePlan(this.planShown, s.plan)) this.planOpen = false;
     this.planShown = s.plan;
+    this.syncLaunch(cx);
+  }
+
+  // ---- startup ------------------------------------------------------------
+
+  resolveShellFolder(cx) {
+    const p = this.pendingShellFolder;
+    if (!p || this.shellFolderProbe) return;
+    this.shellFolderProbe = true;
+    cx.spawn(async (cx) => {
+      try {
+        // A reopened chat uses its recorded cwd. On the first launch wait
+        // off the UI thread for a fresh foreground sample after `cd`.
+        let cwd = (await readRegistry(this.chat))?.cwd;
+        if (!cwd) {
+          const delay = p.probeAt - Date.now();
+          if (delay > 0) await cx.sleep(delay);
+          for (let i = 0; i < 3 && !cwd && !this.leavingChat; i++) {
+            const r = await hc(["get", p.terminal, "--json"]);
+            if (r.code === 0) cwd = JSON.parse(r.stdout).foreground?.cwd;
+            if (!cwd && i < 2) await cx.sleep(150);
+          }
+        }
+        if (this.leavingChat) return;
+        if (typeof cwd !== "string" || !cwd) throw new Error("Couldn't read the original shell's current folder.");
+        this.cwd = this.conn.o.cwd = cwd;
+        this.pendingShellFolder = null;
+        this.publishHeader();
+        this.syncLaunch(cx);
+      } catch (e) {
+        this.conn.startFailed = true;
+        this.conn.set("failed", message(e), cx);
+      } finally {
+        this.shellFolderProbe = false;
+        this.debug.mark();
+        cx.notify();
+      }
+    });
+  }
+
+  booting() {
+    return !this.launchReady && !["failed", "stopped"].includes(this.conn.status)
+      && this.store.state.phase === "starting";
+  }
+
+  readyToSend() {
+    const s = this.store.state;
+    return !this.pendingShellFolder && this.conn.status === "connected" && this.stateConnection === this.conn.connects
+      && this.store.loaded && !s.historyPending
+      && ["idle", "working", "compacting"].includes(s.phase);
+  }
+
+  working() {
+    return this.store.working() || this.launchQueue.length > 0 || Boolean(this.launchSending);
+  }
+
+  modelCacheKey() { return `chat.catalog.${this.providerId()}`; }
+
+  modelCache() {
+    const cache = shared(this.modelCacheKey());
+    return cache?.cwd === this.cwd && Date.now() - cache.at < 24 * 60 * 60 * 1000 ? cache : null;
+  }
+
+  liveModel() {
+    return this.store.state.model ?? (this.booting() ? this.modelCache()?.model : null);
+  }
+
+  prefetchModels(cx) {
+    const connection = this.conn.connects;
+    if (!this.readyToSend() || this.catalogLoading === connection || this.catalogConnection === connection || (this.sub && this.picker?.kind !== "model")) return;
+    this.catalogLoading = connection;
+    cx.spawn(async (cx) => {
+      try {
+        const result = await this.req("models", {}, cx);
+        if (this.conn.connects !== connection) return;
+        const models = Array.isArray(result.models) ? result.models : [];
+        this.catalogConnection = connection;
+        this.modelCatalog = models;
+        const model = this.store.state.model;
+        if (models.length) setShared(this.modelCacheKey(), { cwd: this.cwd, at: Date.now(),
+          model: model ? { provider: model.provider, id: model.id, name: model.name } : null,
+          models: models.slice(0, 600).map(({ provider, id, name, reasoning, enabled, thinkingLevels }) => ({ provider, id, name, reasoning, enabled, ...(Array.isArray(thinkingLevels) ? { thinkingLevels } : {}) })) });
+        if (this.picker?.kind === "model") this.picker.setModels(models, cx);
+      } catch (e) {
+        this.catalogConnection = connection; // don't retry on every patch; the next open can retry
+        if (this.picker?.kind === "model" && this.picker.loading) {
+          this.picker.loading = false;
+          this.picker.stale = false;
+          this.flash(`Models: ${message(e)}`, cx);
+        }
+      } finally {
+        if (this.catalogLoading === connection) this.catalogLoading = null;
+        this.debug.mark();
+        cx.notify();
+      }
+    });
+  }
+
+  syncLaunch(cx) {
+    this.syncPermissionMode(cx);
+    if (this.readyToSend()) {
+      this.launchReady = true;
+      if (this.launchModel) {
+        const choice = this.launchModel;
+        this.launchModel = null;
+        this.selectModel(choice, cx);
+      }
+      this.flushLaunch(cx);
+      this.prefetchModels(cx);
+      return;
+    }
+    // Keep the draft usable if a boot never connects, fails, or needs another session.
+    const failed = ["failed", "stopped"].includes(this.conn.status)
+      || ["error", "exited", "conflict", "handoff"].includes(this.store.state.phase);
+    const timedOut = this.launchQueue[0] && Date.now() - this.launchQueue[0].ts >= 60000;
+    if (failed) this.launchModel = null;
+    if ((failed || timedOut) && this.launchQueue.length) {
+      this.restoreLaunch(cx);
+      this.flash(timedOut ? "No reply from the agent. Your message is back in the composer." : "Couldn't send. Your message is back in the composer.", cx);
+    }
+  }
+
+  restoreLaunch(cx, first = null) {
+    const saved = [...(first ? [first] : []), ...this.launchQueue.splice(0)];
+    if (!saved.length) return false;
+    const text = saved.map(({ draft }) => draft.text).filter(Boolean).join("\n\n");
+    this.toComposer(text, saved.flatMap(({ draft }) => draft.images));
+    for (const { id } of saved) this.draftWrite((journal) => journal.sent(id));
+    this.debug.mark();
+    cx.notify();
+    return true;
+  }
+
+  launchPreview() {
+    const p = this.launchSending ?? this.launchQueue[0];
+    if (!p || this.store.get(p.id)) return null;
+    if (p.existing && this.store.items.some((it) => it.kind === "user" && it.source === "composer" && !p.existing.has(it.id))) return null;
+    return { id: p.id, kind: "user", ts: p.ts, text: p.draft.text, images: p.images.length,
+      imagePaths: p.images, imageSizes: p.draft.images.map((im) => im.size), ephemeral: true };
+  }
+
+  flushLaunch(cx) {
+    if (!this.readyToSend() || this.launchSending || this.selectingModel || this.permissionTask || !this.launchQueue.length || this.store.state.dialog) return;
+    const p = this.launchSending = this.launchQueue.shift();
+    p.existing = new Set(this.store.items.filter((it) => it.kind === "user").map((it) => it.id));
+    cx.spawn(async (cx) => {
+      try {
+        const cmd = p.slash && this.commandList().find((c) => c.name === p.slash[0] && c.handler === "client");
+        if (cmd) this.clientCommand(cmd.name, p.slash[1], cx);
+        else await this.req("send", { text: p.text, ...(p.images.length ? { images: p.images } : {}), mode: p.mode, clientItem: p.id }, cx, { timeout: 90000 });
+        this.draftWrite((journal) => journal.sent(p.id));
+      } catch (e) {
+        this.restoreLaunch(cx, p);
+        this.flash(`Send: ${message(e)}${e instanceof NotTaken ? "" : " (it may have been sent)"}`, cx);
+      } finally {
+        this.launchSending = null;
+        this.debug.mark();
+        cx.notify();
+        this.flushLaunch(cx);
+      }
+    });
   }
 
   // ---- ops ------------------------------------------------------------------------
@@ -924,9 +1144,9 @@ export default class HerdrChat extends View {
   // the agent rejected, text the host returns (`editorText`). It goes after what is typed there,
   // never over it.
   toComposer(text, images = []) {
-    const now = this.composer.value.replace(/\s+$/, "");
-    if (text) this.composer.set(now.trim() ? `${now}\n\n${text}` : text);
-    for (const im of images) this.composer.addChip(im.path, { size: im.size ?? null });
+    const now = this.composer.value;
+    if (text) this.composer.set(now ? `${now}\n\n${text}` : text);
+    for (const im of images) this.composer.addChip(im.path, { size: im.size ?? null, label: im.label });
     this.composer.focus();
   }
 
@@ -937,9 +1157,8 @@ export default class HerdrChat extends View {
     if (this.composer.chips.some((c) => !c.path)) return this.flash("Attaching the pasted image…", cx);
     const editing = this.editingQueued;
     if (mode === "auto" && editing?.lane === "followUp") mode = "followUp";
-    this.editingQueued = null;
-    // The draft as typed (its skill pills as `/skill:…`, its chips), for when the send fails.
-    const draft = { text: this.composer.value.replace(/\s+$/, ""), images: this.composer.chips.map((c) => ({ path: c.path, size: c.size })) };
+    // Keep the exact draft (including trailing whitespace) for a failed or interrupted send.
+    const draft = this.composer.draftSnapshot();
     const text = this.composer.message().replace(/\s+$/, "");
     const images = draft.images.map((c) => c.path);
     if (!text.trim() && !images.length) return;
@@ -959,6 +1178,24 @@ export default class HerdrChat extends View {
         return;
       }
     }
+    const awaitingSnapshot = this.conn.status === "connected" && this.stateConnection !== this.conn.connects;
+    if (this.booting() || awaitingSnapshot || this.launchQueue.length || this.launchSending || this.selectingModel || this.permissionTask) {
+      if (this.launchQueue.length >= 10) return this.flash("The send queue is full. Your draft is still here.", cx);
+      const id = `ui-${hexId(24)}`;
+      if (!this.draftWrite((journal) => journal.sending(id, draft))) return;
+      this.editingQueued = null;
+      this.launchQueue.push({ id, ts: Date.now(), text, images, draft, mode,
+        slash: m && !images.length ? [m[1], m[2].trim()] : null });
+      this.composer.clear();
+      this.timeline.toBottom();
+      this.flushLaunch(cx);
+      this.debug.mark();
+      cx.notify();
+      return;
+    }
+    const id = `ui-${hexId(24)}`;
+    if (!this.draftWrite((journal) => journal.sending(id, draft))) return;
+    this.editingQueued = null;
     this.composer.clear();
     this.timeline.toBottom();
     // A failed send's draft goes back to the composer (a rejection after the host answered `pending`
@@ -967,9 +1204,11 @@ export default class HerdrChat extends View {
     const sendTimeout = 90_000; // past the host's wait for a starting agent (2 × 30 s) and its 1.5 s for the reply
     cx.spawn(async (cx) => {
       try {
-        await this.req("send", { text, ...(images.length ? { images } : {}), mode }, cx, { timeout: sendTimeout });
+        await this.req("send", { text, ...(images.length ? { images } : {}), mode, clientItem: id }, cx, { timeout: sendTimeout });
+        this.draftWrite((journal) => journal.sent(id));
       } catch (e) {
         this.toComposer(draft.text, draft.images);
+        this.draftWrite((journal) => journal.sent(id));
         this.editingQueued ??= editing;
         this.flash(`send: ${message(e)}${e instanceof NotTaken ? "" : " (it may have been sent)"}`, cx);
       }
@@ -978,6 +1217,10 @@ export default class HerdrChat extends View {
   }
 
   abort(cx) {
+    const restoredLocally = this.restoreLaunch(cx);
+    if (restoredLocally && !this.launchSending && !this.store.working()) {
+      return this.flash("Send cancelled. Your message is back in the composer.", cx);
+    }
     this.fire("abort", {}, cx, (d, cx) => {
       const restored = (d?.restored ?? []).filter(Boolean);
       if (restored.length) {
@@ -998,8 +1241,8 @@ export default class HerdrChat extends View {
       return this.openModelPicker(cx);
     }
     if (name === "thinking") {
-      if (rest) return this.fire("set_thinking", { level: rest }, cx);
-      return this.openThinkingPicker(cx);
+      if (rest) return this.setCurrentEffort(rest, cx);
+      return this.openModelPicker(cx, { showEffort: true });
     }
     if (name === "resume") return this.openSessionsPicker(cx);
     if (name === "fork") return this.openForkPicker(cx);
@@ -1076,6 +1319,7 @@ export default class HerdrChat extends View {
         }
       }
       chip.pending = false;
+      this.composer.saveDraft();
       this.debug.mark();
       cx.notify();
     });
@@ -1203,16 +1447,16 @@ export default class HerdrChat extends View {
       case "steer": return this.send(cx);
       case "followUp": return this.send(cx, "followUp");
       case "model": return toggle("model", () => this.openModelPicker(cx));
-      case "effort":
-        if (!this.hasThinking()) return this.flash(`${this.providerName()} has no thinking levels for this model`, cx);
-        return toggle("thinking", () => this.openThinkingPicker(cx));
+      case "effort": return toggle("model", () => this.openModelPicker(cx, { showEffort: true }));
       case "cycleEffort": return this.cycleEffort(cx);
       case "mode": return toggle("permission", () => this.openModePicker(cx));
       case "cycleMode": return this.cycleMode(cx);
       case "stop":
-        if (!this.store.working()) return this.flash("Nothing to stop", cx);
+        if (!this.working()) return this.flash("Nothing to stop", cx);
         return this.abort(cx);
+      case "exitChat": return this.returnToShell(cx);
       case "tui":
+        if (this.handoff?.terminal || this.store.state.handoff?.terminal) return this.showHandoff(cx);
         if (caps?.tui === false) return this.flash(`${this.providerName()} has no terminal UI to continue in`, cx);
         return this.startHandoff("session", "tui", cx);
       case "resume": return toggle("sessions", () => this.openSessionsPicker(cx));
@@ -1240,8 +1484,7 @@ export default class HerdrChat extends View {
     if (!modes.length) return this.cycleEffort(cx);
     const i = modes.findIndex((m) => m.id === s.permissionMode);
     const next = modes[(i + 1) % modes.length];
-    this.flash(`Mode: ${next.label}`, cx);
-    this.fire("set_permission_mode", { mode: next.id }, cx);
+    this.selectPermissionMode(next.id, next.label, cx);
   }
 
   // The next thinking level (effort) the current model allows, wrapping around.
@@ -1250,8 +1493,7 @@ export default class HerdrChat extends View {
     const levels = this.thinkingLevels();
     if (!levels.length) return this.flash(`${this.providerName()} has no thinking levels for this model`, cx);
     const next = levels[(levels.indexOf(this.store.state.thinking) + 1) % levels.length]; // unknown or unset: the first
-    this.flash(`Thinking: ${next}`, cx);
-    this.fire("set_thinking", { level: next }, cx);
+    this.setCurrentEffort(next, cx);
   }
 
   // A queued row (chrome.js queueChips): × removes it, ⇄ moves it to the other
@@ -1289,43 +1531,129 @@ export default class HerdrChat extends View {
     this.debug.mark();
   }
 
-  openModelPicker(cx) {
+  openModelPicker(cx, { showEffort = false } = {}) {
     cx.spawn(async (cx) => {
       try {
-        const d = await this.req("models", {}, cx);
-        const cur = this.store.state.model;
-        const models = [...(d?.models ?? [])].sort((a, b) => Number(Boolean(b.enabled)) - Number(Boolean(a.enabled)));
-        const rows = (provider) => models.filter((m) => !provider || m.provider === provider)
-          .map((m) => ({ value: `${m.provider}/${m.id}`, label: m.name || m.id, detail: `${m.provider}/${m.id}${m.enabled ? "" : " · not enabled"}`, current: cur && cur.provider === m.provider && cur.id === m.id, m }));
-        // One tab per provider, after All, so a model is picked from one account at a
-        // time. In id order: the agent lists its models in no order the tabs can keep.
-        const providers = [...new Set(models.map((m) => m.provider))].sort();
-        const tabs = [{ label: "All", provider: null }, ...providers.map((p) => ({ label: modelTab(p), provider: p }))];
-        const picker = new Picker("model", "Model", rows(null), (it, cx) => {
-          this.closePicker(cx);
-          this.fire("set_model", { provider: it.m.provider, modelId: it.m.id }, cx);
-        }, {
-          hint: keyHint("model"),
-          scopes: providers.length < 2 ? null
-            : {
-              labels: tabs.map((x) => x.label), index: 0,
-              onChange: (i, cx) => { picker.setItems(rows(tabs[i].provider), {}, cx); this.debug.mark(); },
-            },
+        const agent = this.providerId();
+        let prefs = await modelPreferences(agent);
+        const latest = () => ({ current: this.liveModel(), effort: this.store.state.thinking, levels: this.thinkingLevels(), prefs });
+        const available = this.modelCatalog ?? this.modelCache()?.models;
+        const picker = new ModelPicker(available ?? [], latest, (it, cx) => {
+          if (this.picker === picker) this.selectModel(it, cx);
+        }, async (it, kind, value, cx) => {
+          if (kind === "effort" && modelRef(this.store.state.model) === it.value) {
+            await this.req("set_thinking", { level: value }, cx);
+          }
+          await saveModelPreference(agent, kind, it.value, value);
+          prefs = await modelPreferences(agent);
+          this.debug.mark();
+        }, { hint: keyHint("model"), showEffort, width: () => this.colW(),
+          onError: (e, cx) => this.flash(`Model preference: ${message(e)}`, cx),
         });
+        if (!available && (this.booting() || this.readyToSend())) picker.loading = picker.stale = true;
+        if (!available && this.catalogConnection === this.conn.connects) this.catalogConnection = null;
         this.openPicker(picker, cx);
+        this.prefetchModels(cx);
       } catch (e) {
         this.flash(`models: ${message(e)}`, cx);
       }
     });
   }
 
-  openThinkingPicker(cx) {
-    const cur = this.store.state.thinking ?? "off";
-    const items = this.thinkingLevels().map((l) => ({ value: l, label: l, current: l === cur }));
-    this.openPicker(new Picker("thinking", "Thinking level", items, (it, cx) => {
+  selectModel(it, cx) {
+    if (this.booting()) {
+      this.launchModel = it;
       this.closePicker(cx);
-      this.fire("set_thinking", { level: it.value }, cx);
-    }, { hint: keyHint("effort") }), cx);
+      return;
+    }
+    if (this.selectingModel) return;
+    this.selectingModel = true;
+    this.closePicker(cx);
+    cx.spawn(async (cx) => {
+      try {
+        const active = modelRef(this.store.state.model) === it.value;
+        if (!active) await this.req("set_model", { provider: it.m.provider, modelId: it.m.id }, cx);
+        if (it.effort && (!active || this.store.state.thinking !== it.effort)) await this.req("set_thinking", { level: it.effort }, cx);
+      } catch (e) {
+        this.restoreLaunch(cx);
+        this.flash(`Model: ${message(e)}`, cx);
+      } finally {
+        this.selectingModel = false;
+        this.flushLaunch(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  setCurrentEffort(level, cx) {
+    const agent = this.providerId();
+    const key = modelRef(this.store.state.model);
+    cx.spawn(async (cx) => {
+      try {
+        await this.req("set_thinking", { level }, cx);
+        if (key && this.thinkingLevels().includes(level)) await saveModelPreference(agent, "effort", key, level);
+        this.flash(`Effort: ${level}`, cx);
+      } catch (e) {
+        this.flash(`Effort: ${message(e)}`, cx);
+      }
+    });
+  }
+
+  syncPermissionMode(cx) {
+    if (this.sub || !this.readyToSend()) {
+      this.permissionScope = null;
+      return;
+    }
+    const s = this.store.state;
+    const agent = this.providerId();
+    let scope = this.permissionScope;
+    // ACP chats (Devin) publish their first session file only when the first
+    // turn starts. That is still the same session, so keep its restore attempt.
+    const firstFile = scope?.file == null && s.phase === "working";
+    if (!scope || scope.connection !== this.conn.connects || scope.agent !== agent || (scope.file !== s.sessionFile && !firstFile)) {
+      scope = this.permissionScope = { connection: this.conn.connects, agent, file: s.sessionFile, attempted: false };
+    } else scope.file = s.sessionFile;
+    const idle = () => this.store.state.phase === "idle" && !this.store.state.dialog;
+    if (scope.attempted || this.permissionTask || !idle() || !s.capabilities?.permissionModes?.length) return;
+    // Restore once per session/start, not on every patch: the agent may change
+    // modes during a run or reject this preference under its current policy.
+    scope.attempted = true;
+    this.runPermissionTask(async (cx) => {
+      const mode = await permissionPreference(agent);
+      if (this.permissionScope !== scope || this.conn.status !== "connected") return;
+      if (!idle()) { scope.attempted = false; return; }
+      if (mode && mode !== this.store.state.permissionMode && this.caps()?.permissionModes?.some((m) => m.id === mode)) {
+        await this.req("set_permission_mode", { mode }, cx);
+      }
+    }, cx);
+  }
+
+  runPermissionTask(task, cx) {
+    this.permissionTask = true;
+    cx.spawn(async (cx) => {
+      try {
+        await task(cx);
+      } catch (e) {
+        this.flash(`Permission mode: ${message(e)}`, cx);
+      } finally {
+        this.permissionTask = false;
+        this.syncLaunch(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  selectPermissionMode(mode, label, cx) {
+    if (this.permissionTask) return this.flash("Updating the permission mode…", cx);
+    const agent = this.providerId();
+    const scope = this.permissionScope;
+    if (scope) scope.attempted = true;
+    this.runPermissionTask(async (cx) => {
+      await this.req("set_permission_mode", { mode }, cx);
+      // Only a deliberate choice accepted by the agent becomes its new default.
+      if (!this.sub) await savePermissionPreference(agent, mode);
+      this.flash(`Mode: ${label}`, cx);
+    }, cx);
   }
 
   // Permission modes (capabilities.permissionModes): Ask, Accept edits, Plan… as the agent names them.
@@ -1335,7 +1663,7 @@ export default class HerdrChat extends View {
     if (!items.length) return this.flash(`${this.providerName()} has no permission modes`, cx);
     this.openPicker(new Picker("permission", "Permission mode", items, (it, cx) => {
       this.closePicker(cx);
-      this.fire("set_permission_mode", { mode: it.value }, cx);
+      this.selectPermissionMode(it.value, it.label, cx);
     }, { hint: keyHint("mode") }), cx);
   }
 
@@ -1436,8 +1764,7 @@ export default class HerdrChat extends View {
         this.openPicker(new Picker("fork", "Fork from a message", items, (it, cx) => {
           this.closePicker(cx);
           this.fire("fork", { point: it.value }, cx, (r, cx) => {
-            this.composer.set(r?.text ?? "");
-            this.composer.focus();
+            this.toComposer(r?.text ?? "");
           });
         }), cx);
       } catch (e) {
@@ -1468,6 +1795,7 @@ export default class HerdrChat extends View {
     } else if (pk) {
       if (a === "herdrchat_up") pk.move(-1);
       else if (a === "herdrchat_down") pk.move(1);
+      else if (a === "herdrchat_left" || a === "herdrchat_right") pk.stepEffort?.(a === "herdrchat_left" ? -1 : 1, cx);
       else if (a === "herdrchat_enter") pk.choose(null, cx);
       else if (a === "herdrchat_tab") pk.tab(cx);
       else if (a === "herdrchat_escape") this.closePicker(cx);
@@ -1482,7 +1810,7 @@ export default class HerdrChat extends View {
     else if (a === "herdrchat_escape") {
       if (m) this.composer.menu = null;
       else if (this.store.state.dialog) this.answer("cancel", null, cx);
-      else if (this.store.working()) this.abort(cx);
+      else if (this.working()) this.abort(cx);
       else if (this.peekMode) return this.closePeek();
     }
     this.debug.mark();
@@ -1620,8 +1948,7 @@ export default class HerdrChat extends View {
   // only: a report card (`from`) is another agent's.
   editResend(it, cx) {
     if (it.kind !== "user" || it.from) return;
-    this.composer.set(typedText(it));
-    this.composer.focus();
+    this.toComposer(typedText(it));
     this.debug.mark();
     cx.notify();
   }
@@ -1710,13 +2037,13 @@ export default class HerdrChat extends View {
   visibleStatuses() {
     if (this.caps()?.extensionUi === false) return []; // this agent has no extension UI
     const hidden = new Set(this.prefs.hiddenStatuses);
-    return this.store.state.statuses.map((x) => ({ key: x.key, spans: x.spans, text: spansText(x.spans).trim() }))
-      .filter((x) => x.text && !hidden.has(x.key));
+    return this.store.state.statuses.filter((x) => !isQuotaStatus(x.key) && !hidden.has(x.key))
+      .map((x) => ({ key: x.key, spans: x.spans, text: spansText(x.spans).trim() })).filter((x) => x.text);
   }
 
   hiddenStatuses() {
     const hidden = new Set(this.prefs.hiddenStatuses);
-    return this.store.state.statuses.filter((x) => hidden.has(x.key) && spansText(x.spans).trim());
+    return this.store.state.statuses.filter((x) => !isQuotaStatus(x.key) && hidden.has(x.key) && spansText(x.spans).trim());
   }
 
   widgetOpen(key) {
@@ -1737,7 +2064,7 @@ export default class HerdrChat extends View {
     const d = this.store.state.dialog;
     switch (what) {
       case "chip:model": return this.openModelPicker(cx);
-      case "chip:thinking": return this.openThinkingPicker(cx);
+      case "chip:thinking": return this.openModelPicker(cx, { showEffort: true });
       case "chip:permission": return this.openModePicker(cx);
       case "handoff:return": return this.returnToChat(cx);
       case "handoff:show": return this.showHandoff(cx);
@@ -1763,7 +2090,11 @@ export default class HerdrChat extends View {
       case "peek:close": return this.closePeek();
       case "stop": return this.abort(cx);
       case "restart":
-        if (this.conn.status === "stopped" || this.conn.status === "failed") { this.byeAt = null; this.conn.restart(); }
+        if (this.pendingShellFolder) {
+          this.conn.restart();
+          this.conn.set("connecting", null, cx);
+          this.resolveShellFolder(cx);
+        } else if (this.conn.status === "stopped" || this.conn.status === "failed") { this.byeAt = null; this.conn.restart(); }
         else this.fire("resume", {}, cx);
         break;
       case "dialog:submit": return this.answer("submit", null, cx);
@@ -1781,6 +2112,7 @@ export default class HerdrChat extends View {
           break;
         }
         if (what.startsWith("picker:scope:")) return this.picker?.scope(Number(what.slice(13)), cx);
+        if (what.startsWith("picker:model:")) return this.picker?.control?.(what.slice(13), cx);
         if (what.startsWith("picker:")) return this.picker?.choose(Number(what.slice(7)), cx);
         if (what.startsWith("copy:")) {
           const it = this.store.get(what.slice(5));
@@ -1875,6 +2207,19 @@ export default class HerdrChat extends View {
       else this.log(`codesel: no code block ${key}`);
       return;
     }
+    if (c === "exit-focused" || c.startsWith("exit-focused:")) {
+      const selected = focused();
+      const target = c.includes(":") ? c.slice("exit-focused:".length) : selected?.pane;
+      // Keyboard focus can belong to the window instead of the composer.
+      // Never close another chat or a shell when the selection changes.
+      if (target && selected?.pane === target && !selected.terminal && !this.peekMode
+        && target === (this.myPane()?.pane ?? this.shellReturn?.pane)) this.returnToShell(cx);
+      return;
+    }
+    if (c.startsWith("pane-tui:") || c.startsWith("pane-exit:")) {
+      if (c.slice(c.indexOf(":") + 1) === this.myPane()?.pane) this.shortcut(c.startsWith("pane-tui:") ? "tui" : "exitChat", cx);
+      return;
+    }
     if (c === "focus") this.focusInput(); else if (c.startsWith("toggle:")) this.toggle(c.slice(7), cx);
     else if (c.startsWith("click:")) this.control(c.slice(6), cx);
     else if (c.startsWith("scroll:by:")) {
@@ -1895,6 +2240,64 @@ export default class HerdrChat extends View {
   }
 
   // ---- terminal hand-offs ----------------------------------------------------------
+
+  returnToShell(cx) {
+    if (this.peekMode) return this.closePeek();
+    if (this.leavingChat) return;
+    const s = this.store.state;
+    const pending = this.working() || s.dialog || s.queue?.steering?.length || s.queue?.followUp?.length
+      || this.composer.value.trim() || this.composer.chips.length;
+    if (pending && Date.now() - (this.exitAsked ?? 0) > 2500) {
+      this.exitAsked = Date.now();
+      return this.flash("This chat has work or a draft. Press Ctrl+D again to close it.", cx);
+    }
+    this.leavingChat = true;
+    cx.spawn(async (cx) => {
+      let restored = false;
+      try {
+        const place = this.findPlace();
+        if (!place) throw new Error("Can't find this chat's pane yet.");
+        if (this.shellReturn && terminals().some((t) => t.address === this.shellReturn.terminal && t.state === "live")) {
+          const local = (id) => !String(id).includes("/");
+          const cfg = await readConfig();
+          const request = { action: "return", chat: this.chat, pane: place.pane, tab: place.tab,
+            expected: { tabs: spaces().flatMap((sp) => sp.tabs.map((t) => t.id)).filter(local), panes: panes().map((p) => p.pane).filter(local) } };
+          // This chat view is destroyed by the swap. The layout controller
+          // can still give the shell keyboard focus once Herdr mounts it.
+          if (focused()?.pane === place.pane) run(`new-chat.focus-shell:${place.tab}:${place.pane}:${this.shellReturn.terminal}`);
+          const r = await exec(cfg.node || "node", [`${appHome()}/data/herdr-chat/terminal-pane.mjs`, cfg.hc || "hc", JSON.stringify(request)], { timeout: 5000 });
+          if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't restore the original shell.");
+          restored = true;
+          return;
+        }
+        // Chats opened from the launcher can share a tab with other panes.
+        // Close just this pane when that's the case, or return to a terminal tab.
+        const doc = await readDoc();
+        const tab = doc?.spaces?.find((sp) => sp.id === place.space)?.tabs;
+        const leaves = (n) => !n || n.hidden ? [] : n.children ? n.children.flatMap(leaves) : [n];
+        const peers = leaves(tab?.find((t) => t.id === place.tab)?.root).filter((n) => n.id !== place.pane);
+        const host = this.conn.hostTerminal()?.address;
+        const peer = peers.find((n) => n.content?.terminal && n.content.terminal !== host);
+        const previous = tab?.filter((t) => t.id !== place.tab).map((t) => ({ tab: t.id, pane: leaves(t.root).find((n) => n.content?.terminal)?.id }))
+          .filter((t) => t.pane);
+        if (peer) run("pane.focus", { pane: peer.id });
+        else if (previous?.length) {
+          const before = tab.slice(0, tab.findIndex((t) => t.id === place.tab)).map((t) => t.id);
+          const target = [...previous].reverse().find((t) => before.includes(t.tab)) ?? previous[0];
+          run("tab.select", { id: target.tab });
+          run("pane.focus", { pane: target.pane });
+        } else {
+          run("tab.new", { space: place.space, ...(this.cwd ? { folder: this.cwd } : {}) });
+          for (let i = 0; i < 40 && focused()?.tab === place.tab; i++) await cx.sleep(50);
+          if (focused()?.tab === place.tab) throw new Error("Couldn't open a shell.");
+        }
+        if (peers.length) run("pane.close", { pane: place.pane });
+        else run("tab.close", { id: place.tab, confirmed: true });
+      } catch (e) {
+        this.flash(`Return to shell: ${message(e)}`, cx);
+      } finally { if (!restored) this.leavingChat = false; }
+    });
+  }
 
   showTranscript(cx) {
     // The host's pane is hidden (a zoom can't show it): a peek over the tab.
@@ -2052,6 +2455,8 @@ export default class HerdrChat extends View {
 
   close() {
     if (this.viewer || this.termbar) return;
+    const key = this.headerPane && `chat.header.${this.headerPane}`;
+    if (key && shared(key)?.chat === this.chat) setShared(key, null);
     owners.delete(this.uid);
     // A sub-agent's host is its parent's: closing its peek or its tab leaves it running.
     if (this.sub || this.conn.hostTerminal()?.parent) {
@@ -2155,6 +2560,8 @@ export default class HerdrChat extends View {
       provider: s.provider ?? this.conn.provider ?? this.provider ?? null, providerName: this.providerName(),
       capabilities: s.capabilities ?? null, permissionMode: s.permissionMode ?? null,
       phase: s.phase, error: s.error, model: s.model ? `${s.model.provider}/${s.model.id}` : null, thinking: s.thinking,
+      startup: { pending: this.launchQueue.length, sending: this.launchSending?.id ?? null, preview: this.launchPreview()?.id ?? null,
+        working: this.working(), catalog: this.modelCatalog?.length ?? 0, folderPending: Boolean(this.pendingShellFolder) },
       sessionFile: s.sessionFile, sessionName: s.sessionName, usage: s.usage, limits: s.limits ?? null, queue: s.queue,
       plan: s.plan?.steps?.length ? { ...planProgress(s.plan), steps: s.plan.steps.map((x) => [x.text, x.status]), open: Boolean(this.planOpen) } : null,
       dialog: s.dialog ? { id: s.dialog.id, method: s.dialog.method, title: s.dialog.title, value: this.dialog.field ? this.dialog.value() : null, commandShown: this.dialog.commandShown ?? null,
@@ -2227,8 +2634,9 @@ export default class HerdrChat extends View {
     if (c.status === "stopped" && this.byeAt) return row(t.muted, icon("info", 13), "This chat was closed: its session moved to another chat (Take over there).", restart("Reopen here"));
     if (c.status === "stopped") return row(t.blocked, icon("alert", 13), "The chat's host stopped. The session is kept.", restart("Restart"));
     if (c.status === "failed") return row(t.ansi1, icon("alert", 13), c.error ?? "Couldn't start the host", restart("Retry"));
-    if (c.status === "starting") return row(t.muted, spinner(12), `Starting ${this.providerName()}…`);
-    if (c.status === "connecting" && !this.store.loaded) return row(t.muted, spinner(12), c.error ? `Connecting… (${c.error})` : "Connecting…");
+    // The composer is usable from the first frame. Only a real reconnect or
+    // failure deserves a banner; healthy startup never changes the layout.
+    if (!c.connects && ["starting", "connecting"].includes(c.status)) return null;
     if (c.status === "reconnecting" || c.status === "connecting") return row(t.blocked, spinner(12), "Reconnecting…");
     if (s.phase === "exited" || s.phase === "error") return row(t.ansi1, icon("alert", 13), s.error ?? `${this.providerName()} exited`, restart(`Restart ${this.providerName()}`));
     if (s.phase === "handoff") {
@@ -2252,7 +2660,7 @@ export default class HerdrChat extends View {
 
   // A new chat: nothing said yet (startup notices don't count).
   isEmpty() {
-    return this.store.loaded && !this.store.hasOlder && !this.store.items.some((it) => it.kind !== "notice") && !this.store.working();
+    return !this.store.state.historyPending && !this.store.hasOlder && !this.store.items.some((it) => it.kind !== "notice") && !this.working();
   }
 
   // What the activity line says while Pi works or waits.
@@ -2260,7 +2668,7 @@ export default class HerdrChat extends View {
     const s = this.store.state;
     if (s.dialog) return { text: "Waiting for you", waiting: true, since: null };
     if (s.phase === "compacting") return { text: "Compacting…", since: null };
-    if (s.phase !== "working") return null;
+    if (s.phase !== "working") return this.working() ? { text: "Working", since: null } : null;
     const items = this.store.items;
     for (let i = items.length - 1; i >= 0 && i >= items.length - 40; i--) {
       const it = items[i];
@@ -2350,7 +2758,10 @@ export default class HerdrChat extends View {
     this.renders = (this.renders ?? 0) + 1;
     const t = theme();
     const s = this.store.state;
-    const rows = (this.rows = space(buildRows(this.store.items, s)));
+    const working = this.working();
+    const preview = this.launchPreview();
+    const items = preview ? [...this.store.items, preview] : this.store.items;
+    const rows = (this.rows = space(buildRows(items, working && !this.store.working() ? { ...s, phase: "working" } : s)));
     this.children = rows.children;
     const c = this.ctx(t);
     const empty = this.isEmpty();
@@ -2363,12 +2774,12 @@ export default class HerdrChat extends View {
     const menu = this.picker ? this.picker.view(t, (a, cx) => this.action(a, cx), { onOutside: (cx) => this.outside(cx) })
       : menuView(this.composer.menu, t, { onPick: (i, cx) => this.pickMenu(i, cx), onWheel: (dy, cx) => this.wheel(dy, cx),
         onOutside: (cx) => this.outside(cx), keys: (name) => this.slashKey(name) });
-    const working = this.store.working();
     const footer = footerControls(this, t, { width: this.colW() - 50 });
     const keyName = (a, plain) => (chordOf(a) === "enter" ? plain : keyHint(a));
     const sendKey = keyName("steer", "Enter");
     const followKey = keyName("followUp", null);
-    const hintText = this.flashText?.text ?? (s.dialog ? (s.dialog.method === "permission" ? "Answer above · Esc denies" : "Answer above · Esc cancels") : working
+    const hintText = this.flashText?.text ?? (s.dialog ? (s.dialog.method === "permission" ? "Answer above · Esc denies" : "Answer above · Esc cancels")
+      : this.launchQueue.length ? [`${this.launchQueue.length} queued`, "Esc cancels"].join(" · ") : working
       ? [sendKey && `${sendKey} ${s.capabilities?.steer === false ? "queues" : "steers"}`, followKey && `${followKey} after this run`, "Esc stops"].filter(Boolean).join(" · ")
       : this.composer.focused && !this.composer.value ? [sendKey && `${sendKey} sends`, "Shift+Enter new line", "/ commands", "@ files", this.peekMode && "Esc closes"].filter(Boolean).join(" · ") : null);
     const composer = Popup.new("composer-anchor", this.composer.view(t, { ...c, working, footer, action: (a, cx) => this.action(a, cx) }))
@@ -2462,6 +2873,8 @@ function pickerDump(pk) {
   return {
     kind: pk.kind, sel: pk.sel, top: pk.top ?? 0, count: items.length, hint: pk.hint,
     items: top.map((x) => x.value), labels: top.map((x) => x.label), metas: top.map((x) => x.meta ?? null),
+    ...(pk.kind === "model" ? { archivedView: pk.archivedView, expandedEffort: pk.expandedEffort,
+      models: top.map((it) => ({ value: it.value, levels: it.levels, shownEffort: pk.shownEffort(it), pinned: it.pinned, archived: it.archived })) } : {}),
     scope: pk.scopes?.index ?? null, scopeLabels: pk.scopes?.labels ?? null, loading: pk.loading, stale: pk.stale, progress: pk.progress,
   };
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.0](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.0)
+
+- First Herdr Chat UI release, based on herdr-chat.
+- Search, pin and archive models per agent, select model-specific effort, and keep agent permission choices in Chat UI.
+- Save composer drafts across hot reload and app restart. Recover interrupted sends without sending them again.
+- Refresh the composer quota bars during runs for supported subscriptions, with native updates and rate-limited fallback reads.
+- Add a chat-aware pane header and optional PowerShell shell-to-chat integration.
+- Install on macOS, Linux and Windows from the same release. Deploy checkout edits without removing the live mod directories.
+
 ## [0.8.0](https://github.com/ChmaraX/herdr-chat/compare/v0.7.0...v0.8.0) (2026-12-13)
 
 

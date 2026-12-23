@@ -318,7 +318,7 @@ type ToolDetail =
 | `abort` | | `{restored: string[]}` | `clear_queue` then `abort`. `restored` is the queued text, for the composer: the steers, then the follow-ups |
 | `dialog_answer` | `dialog`, one of `value` / `confirmed` / `cancelled: true` | `{}` | |
 | `ack_editor_text` | | `{}` | clears `state.editorText` |
-| `models` | | `{models: {provider,id,name,reasoning,enabled}[]}` | `enabled` = in the user's `enabledModels` |
+| `models` | | `{models: {provider,id,name,reasoning,enabled,thinkingLevels?}[]}` | `enabled` = in the user's `enabledModels`; `thinkingLevels`, when present, lists the efforts for that model (empty means none) |
 | `set_model` | `provider`, `modelId` (or `model: "provider/id"`) | `{}` | not `id`: that is the request's own id |
 | `set_thinking` | `level` | `{}` | |
 | `compact` | `instructions?` | `{}` | |
@@ -682,6 +682,21 @@ The host (`host/git.ts`) reads it when the agent starts, when a run settles
 from the agent's bash or another terminal shows without a turn. Read-only:
 no op switches branches. The mod shows it at the right end of the hint line
 under the composer; a click copies it.
+
+## Chat UI additions (additive)
+
+- A composer `send` may include `clientItem` (`ui-` plus 24 lowercase hex digits).
+  For an immediate prompt from the owning composer, the host uses this ID for its
+  first user row unless that ID already exists. The optimistic startup row then
+  becomes the host's row. It is not a request deduplication key.
+- Composer drafts and sends interrupted before a reply are local mod state, not
+  wire records. Recovery does not resubmit a message.
+- Claude Code and Codex still use `limits` state patches. Pi's bundled Codex
+  quota bridge uses its RPC `setStatus` as `herdr-chat.subscription.v2` (JSON
+  with `provider`, `model`, `capturedAt` in milliseconds, and `windows` entries
+  containing `usedPercent`, `windowMinutes`, and optional `resetsAt` in
+  milliseconds). The mod accepts the old v1 key as a fallback. No credentials
+  or account identifiers travel over the wire.
 
 ## v3.5: updates (additive)
 

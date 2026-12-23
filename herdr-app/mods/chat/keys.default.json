@@ -8,6 +8,7 @@
   "cycleMode": "shift-tab",
   "stop": "ctrl-c",
   "tui": "cmd-alt-t",
+  "exitChat": "ctrl-d",
   "resume": "cmd-shift-r",
   "latest": "cmd-shift-b",
   "focusComposer": "cmd-l",

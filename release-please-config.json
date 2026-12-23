@@ -4,7 +4,7 @@
   "include-component-in-tag": false,
   "packages": {
     ".": {
-      "package-name": "herdr-chat",
+      "package-name": "herdr-chat-ui",
       "initial-version": "0.1.0"
     }
   }

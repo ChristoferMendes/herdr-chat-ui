@@ -228,6 +228,7 @@ export class CodexAdapter implements ProviderAdapter {
   // ---- watchdog
   private lastActivity = Date.now();
   private watchdog: NodeJS.Timeout | null = null;
+  private quotaRevision = 0;
   private stallNoticed = false;
   private probing = false;
   private lastProbe = 0;
@@ -312,6 +313,12 @@ export class CodexAdapter implements ProviderAdapter {
       host.emit({ type: "notice", level: "warning", source: "host", text: `Codex ${version} is older than ${MIN_VERSION}; the chat needs Codex ${MIN_VERSION} or newer.` });
     }
     proc.notify("initialized");
+    const quotaRevision = this.quotaRevision;
+    void proc.request("account/rateLimits/read", {}, 10_000).then((r) => {
+      if (this.proc !== proc || quotaRevision !== this.quotaRevision || !r?.rateLimits) return;
+      const limits = codexLimits(r.rateLimits);
+      if (limits) this.emit({ type: "limits", limits });
+    }).catch(() => {}); // older CLI or non-subscription accounts; push updates still work
     this.modelsLoaded = proc
       .request("model/list", { includeHidden: true }, 30_000)
       .then((r) => {
@@ -546,7 +553,10 @@ export class CodexAdapter implements ProviderAdapter {
       case "account/rateLimits/updated": {
         const limits = codexLimits(p.rateLimits ?? {});
         // null: another bucket, leaves them; [] (the account's, no windows) clears them, as protocol.md v3.11 says.
-        if (limits) this.emit({ type: "limits", limits });
+        if (limits) {
+          ++this.quotaRevision;
+          this.emit({ type: "limits", limits });
+        }
         return;
       }
     }
@@ -1240,7 +1250,10 @@ export class CodexAdapter implements ProviderAdapter {
     }
     return this.models
       .filter((m) => !m.hidden || m.id === this.settings.model)
-      .map((m) => ({ provider: this.settings.modelProvider || "openai", id: String(m.id), name: String(m.displayName ?? m.id), reasoning: true, enabled: true }));
+      .map((m) => ({
+        provider: this.settings.modelProvider || "openai", id: String(m.id), name: String(m.displayName ?? m.id), reasoning: true, enabled: true,
+        ...(Array.isArray(m.supportedReasoningEfforts) ? { thinkingLevels: m.supportedReasoningEfforts.map((e: Rec) => String(e.reasoningEffort)) } : {}),
+      }));
   }
 
   async commands(): Promise<AgentCommand[]> {

@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { Host, idle, sleep, ROOT } from "./harness.ts";
 import { lockPath } from "../../host/registry.ts";
 
@@ -53,7 +53,10 @@ test("omp: a chat of its own: its name, its / commands (sent after session/new),
     assert.equal(c.state.usage.cost, 0.0125);
 
     const file = c.state.sessionFile as string;
-    assert.match(file, new RegExp(`^${join(h.opts.env!.HOME!, ".omp", "agent", "sessions").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/[^/]+/[^/]+_019a0001-fake-omp\\.jsonl$`), file);
+    const parts = relative(join(h.opts.env!.HOME!, ".omp", "agent", "sessions"), file).split(sep);
+    assert.equal(parts.length, 2, file);
+    assert.notEqual(parts[0], "..");
+    assert.match(parts[1]!, /_019a0001-fake-omp\.jsonl$/);
     assert.ok(existsSync(file) && existsSync(lockPath(file)), "the chat's lock is beside omp's session file");
     assert.deepEqual(errors(c), []);
     h.artifact("omp-chat");
