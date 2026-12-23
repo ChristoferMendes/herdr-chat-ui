@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.5](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.5)
+
+- Fix Pi startup when another extension already registers `ask_question`. Chat UI uses a separate name on collision and keeps the terminal-only `@henryqw/pi-ask-question` inactive only in chat RPC sessions.
+
 ## [0.9.4](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.4)
 
 - Add an `ask_question` tool to Pi RPC chats and a session-local MCP version for Claude Code, Codex and ACP agents. Both display the same questions card, with choices, free-text answers and cancellation; existing native prompts remain available.

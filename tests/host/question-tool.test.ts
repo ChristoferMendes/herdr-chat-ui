@@ -8,6 +8,7 @@ import { startClaude } from "../fake-claude/host.ts";
 import { codexHost } from "../fake-codex/host.ts";
 import { Host, ROOT, idle, startHost } from "./harness.ts";
 import { QUESTION_ENV, QUESTION_SERVER } from "../../host/question-bridge.ts";
+import questionExtension from "../../extension/herdr-chat-question.ts";
 
 const input = { questions: [
   { question: "Which format?", options: [{ label: "Text" }, { label: "JSON" }] },
@@ -32,6 +33,39 @@ function mcp(spec: { command: string; args: string[]; env: Record<string, string
   });
   return { send, close: () => { p.stdin.end(); lines.close(); p.kill(); } };
 }
+
+test("Pi: an installed terminal-only ask_question does not collide with Chat UI during load or reload", (t) => {
+  const oldHost = process.env.HERDR_CHAT_HOST;
+  const oldUrl = process.env[QUESTION_ENV];
+  process.env.HERDR_CHAT_HOST = "1";
+  process.env[QUESTION_ENV] = "http://127.0.0.1:3/abc";
+  t.after(() => {
+    if (oldHost === undefined) delete process.env.HERDR_CHAT_HOST; else process.env.HERDR_CHAT_HOST = oldHost;
+    if (oldUrl === undefined) delete process.env[QUESTION_ENV]; else process.env[QUESTION_ENV] = oldUrl;
+  });
+  const tools: { name: string; sourceInfo?: { path: string } }[] = [
+    { name: "ask_question", sourceInfo: { path: "C:\\node_modules\\@henryqw\\pi-ask-question\\extensions\\ask-question.ts" } },
+    { name: "read" },
+  ];
+  let active = ["ask_question", "read"];
+  const hooks: ((event: unknown, ctx: { mode: string }) => void)[] = [];
+  questionExtension({
+    on: (_event, fn) => { hooks.push(fn as typeof hooks[number]); }, getAllTools: () => tools,
+    getActiveTools: () => active, setActiveTools: (names) => { active = names; },
+    registerTool: (def) => {
+      const tool = def as typeof tools[number];
+      assert.ok(!tools.some((t) => t.name === tool.name), `${tool.name} conflicts`);
+      tools.push(tool);
+      active.push(tool.name);
+    },
+  });
+  hooks[0]!(null, { mode: "tui" });
+  assert.deepEqual(active, ["ask_question", "read"], "don't change the terminal tool");
+  hooks[0]!(null, { mode: "rpc" });
+  hooks[0]!(null, { mode: "rpc" });
+  assert.deepEqual(tools.map((tool) => tool.name), ["ask_question", "read", "herdr_ask_question"]);
+  assert.deepEqual(active, ["read", "herdr_ask_question"]);
+});
 
 test("Pi: ask_question while a turn is running, answer choices and free text without sending a prompt", async () => {
   const h = await startHost({ name: "pi-question-bridge", scenario: { default: [{ askQuestion: input }] } });
