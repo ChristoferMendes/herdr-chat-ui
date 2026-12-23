@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.3](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.3)
+
+- Enable the local Bash/Zsh chat launcher by default on macOS installs. The reversible profile hook uses the installer’s Node and Herdr paths, so bare agent commands in newly opened Herdr terminals start in Chat UI.
+- Ctrl+D no longer selects a terminal still running an agent. It restores the original shell, reuses an idle shell, or opens a clean one.
+
 ## [0.9.2](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.2)
 
 - The **+** menu in standard Herdr layouts opens supported local agents in Chat UI. Terminal, remote agents and worktree actions keep their usual behavior.

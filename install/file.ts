@@ -5,7 +5,8 @@
 // next to the file the link names, and renamed over that one, so the link stays
 // a link and the dotfiles copy carries the change. A dangling link is followed
 // too: the file is made where it points.
-import { lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
 
 /** Where `path`'s content lives: `path`, or the end of its symlink chain (which may not exist yet). */
@@ -29,7 +30,7 @@ const readOrNull = (f: string): string | null => { try { return readFileSync(f, 
  */
 export function replaceFile(path: string, change: (text: string | null) => string | null): boolean {
   const file = linkEnd(path);
-  const tmp = resolve(dirname(file), `.${basename(file)}.herdr-chat.tmp`);
+  const tmp = resolve(dirname(file), `.${basename(file)}.herdr-chat-${randomUUID()}.tmp`);
   // A read-only dotfiles folder: name the file and the link to it, not only the temporary file.
   const writing = (step: () => void) => {
     try { step(); } catch (e) { throw new Error(`can't write ${file}${file === path ? "" : ` (${path} links to it)`}: ${e instanceof Error ? e.message : e}`); }
@@ -39,7 +40,11 @@ export function replaceFile(path: string, change: (text: string | null) => strin
     const after = change(before);
     if (after === null) return false;
     try {
-      writing(() => writeFileSync(tmp, after));
+      writing(() => {
+        const mode = before === null ? 0o600 : statSync(file).mode & 0o777;
+        writeFileSync(tmp, after, { flag: "wx", mode });
+        if (process.platform !== "win32") chmodSync(tmp, mode);
+      });
       if (readOrNull(file) !== before) continue;
       writing(() => renameSync(tmp, file));
       return true;

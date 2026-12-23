@@ -44,6 +44,7 @@ import { openFile } from "./files.js";
 import { linkTarget } from "./links.js";
 import { Composer } from "./composer.js";
 import { DraftJournal } from "./drafts.js";
+import { returnShellTarget, visibleLeaves } from "./shell-target.js";
 import { Picker, menuView, slashItems, wheel as wheelMenu } from "./menus.js";
 import { ModelPicker } from "./model-picker.js";
 import { isQuotaStatus } from "./quota.js";
@@ -2284,22 +2285,12 @@ export default class HerdrChat extends View {
         // Close just this pane when that's the case, or return to a terminal tab.
         const doc = await readDoc();
         const tab = doc?.spaces?.find((sp) => sp.id === place.space)?.tabs;
-        const leaves = (n) => !n || n.hidden ? [] : n.children ? n.children.flatMap(leaves) : [n];
-        const peers = leaves(tab?.find((t) => t.id === place.tab)?.root).filter((n) => n.id !== place.pane);
-        const host = this.conn.hostTerminal()?.address;
-        const peer = peers.find((n) => n.content?.terminal && n.content.terminal !== host);
-        const previous = tab?.filter((t) => t.id !== place.tab).map((t) => ({ tab: t.id, pane: leaves(t.root).find((n) => n.content?.terminal)?.id }))
-          .filter((t) => t.pane);
-        const origin = peers.find((n) => n.id === this.returnPane && n.content?.terminal && n.content.terminal !== host)
-          ?? tab?.flatMap((t) => leaves(t.root)).find((n) => n.id === this.returnPane && n.content?.terminal);
-        if (origin) run("pane.focus", { pane: origin.id });
-        else if (peer) run("pane.focus", { pane: peer.id });
-        else if (previous?.length) {
-          const before = tab.slice(0, tab.findIndex((t) => t.id === place.tab)).map((t) => t.id);
-          const target = [...previous].reverse().find((t) => before.includes(t.tab)) ?? previous[0];
-          run("tab.select", { id: target.tab });
-          run("pane.focus", { pane: target.pane });
-        } else {
+        const peers = visibleLeaves(tab?.find((t) => t.id === place.tab)?.root).filter((n) => n.id !== place.pane);
+        const target = returnShellTarget(tab, terminals(), {
+          tab: place.tab, origin: this.returnPane, host: this.conn.hostTerminal()?.address,
+        });
+        if (target) run("pane.focus", { pane: target.pane });
+        else {
           run("tab.new", { space: place.space, ...(this.cwd ? { folder: this.cwd } : {}) });
           for (let i = 0; i < 40 && focused()?.tab === place.tab; i++) await cx.sleep(50);
           if (focused()?.tab === place.tab) throw new Error("Couldn't open a shell.");

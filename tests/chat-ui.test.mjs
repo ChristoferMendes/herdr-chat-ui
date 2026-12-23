@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DraftJournal } from "../herdr-app/mods/chat/drafts.js";
@@ -15,6 +15,8 @@ import { patchLayout, restoreLayout } from "../install/layout.ts";
 import { chatNewMenu, chatTabs } from "../install/mods.ts";
 import { switchPane } from "../bin/terminal-pane.mjs";
 import { shellCommand } from "../bin/shell-chat.mjs";
+import { configure, editProfile, startupFiles } from "../install/shell-profile.ts";
+import { returnShellTarget } from "../herdr-app/mods/chat/shell-target.js";
 
 const storage = () => {
   const data = new Map();
@@ -162,6 +164,43 @@ test("install enables direct chat in supported shipped tab bars, leaves custom t
   call({ id: "remote", machine: "remote" }, run, pi);
   call({ id: "local" }, run, cli);
   assert.deepEqual(results, [["new-chat.pi"], ["tab.new", { space: "remote", argv: pi.run }], ["tab.new", { space: "local", argv: cli.run }]]);
+});
+
+test("macOS profile install appends one scoped hook and uninstall restores the user's file", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "herdr-chat-shell-profile-"));
+  t.after(() => rm(home, { force: true, recursive: true }));
+  const zdotdir = join(home, "zsh config");
+  await mkdir(zdotdir);
+  const profile = join(zdotdir, ".zshrc");
+  const before = "# Keep this comment\nalias x='example'";
+  await writeFile(profile, before, { mode: 0o600 });
+  const options = { home, zdotdir, shell: "/bin/zsh" };
+  assert.deepEqual(startupFiles(options), [profile]);
+  assert.match(configure(options, true)[0], /configured; open a new Herdr terminal/);
+  const installed = await readFile(profile, "utf8");
+  assert.ok(installed.startsWith(before));
+  assert.equal(installed.match(/>>> Herdr Chat UI >>>/g).length, 1);
+  assert.match(configure(options, true)[0], /already configured/);
+  assert.equal(await readFile(profile, "utf8"), installed);
+  if (process.platform !== "win32") assert.equal((await stat(profile)).mode & 0o777, 0o600);
+  configure(options, false);
+  assert.equal(await readFile(profile, "utf8"), before);
+  assert.throws(() => editProfile("# >>> Herdr Chat UI >>>\necho custom", false), /was edited/);
+});
+
+test("return to shell never chooses a terminal still running an agent", () => {
+  const leaf = (id, terminal, hidden = false) => ({ id, hidden, content: { terminal } });
+  const tabs = [
+    { id: "first", root: leaf("old-shell", "t1") },
+    { id: "tui", root: leaf("previous-agent", "t2") },
+    { id: "chat", root: { children: [leaf("other-agent", "t3"), leaf("hidden-shell", "t4", true)] } },
+  ];
+  const terminal = (address, program, extra) => ({ address, program, state: "live", ...extra });
+  const terminals = [terminal("t1", { shell: true }), terminal("t2", { agent: true }, { status: "idle" }),
+    terminal("t3", { shell: true }, { status: "idle" }), terminal("t4", { shell: true })];
+  const opts = { tab: "chat", origin: "previous-agent" };
+  assert.deepEqual(returnShellTarget(tabs, terminals, opts), { tab: "first", pane: "old-shell" });
+  assert.equal(returnShellTarget(tabs, terminals.slice(1), opts), null, "open a new shell instead of returning to a TUI");
 });
 
 test("shell launch requires a local terminal and controller, and keeps the encoded cwd", () => {

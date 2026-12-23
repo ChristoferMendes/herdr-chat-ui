@@ -13,6 +13,8 @@
 #   --take-agents-slot when another plugin's mod is in the layout's agents block,
 #                      put chat-agents there anyway (uninstall gives it back)
 #   --take-menu        the same for another plugin's terminal_menu
+#   --shell-chat       install the Bash/Zsh hook (default on macOS with layout integration)
+#   --no-shell-chat    remove the installer's shell hook, or skip it on a fresh install
 #   --no-subagents     no hc templates and no sub-agents note in the agents'
 #                      instruction files (--no-templates: the same)
 #
@@ -81,7 +83,7 @@ MARK=".herdr-chat"
 say() { printf 'herdr-chat: %s\n' "$*"; }
 die() { printf 'herdr-chat: %s\n' "$*" >&2; exit 1; }
 
-UNINSTALL=0 LAYOUT=1 SUBAGENTS=1 MODS_ONLY=0 TAKE=()
+UNINSTALL=0 LAYOUT=1 SUBAGENTS=1 MODS_ONLY=0 SHELL_CHAT=auto TAKE=()
 TPL_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 # Windows: herdr-core keeps its config in %APPDATA%/herdr-core (hc templates reads that folder).
 [ -z "$WIN" ] || [ -n "${XDG_CONFIG_HOME:-}" ] || TPL_DIR="$(cygpath -u "$APPDATA")/herdr-core/templates"
@@ -92,6 +94,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --uninstall) UNINSTALL=1 ;;
     --mods-only) MODS_ONLY=1 ;;
+    --shell-chat) SHELL_CHAT=on ;;
+    --no-shell-chat) SHELL_CHAT=off ;;
     --key|--replace-pi-key) die "$1 is gone: the keys are in $STATE/keys.json, \"global\": {\"open\": \"cmd-i\", \"pi\": \"cmd-j p\"} (see herdr-app/mods/chat/KEYS.md)" ;;
     --no-layout) LAYOUT=0 ;;
     --take-agents-slot|--take-menu) TAKE+=("$1") ;;
@@ -119,6 +123,8 @@ if [ "$UNINSTALL" = 1 ]; then
   done
   node "$ROOT/install/instructions.$EXT" uninstall "$APP_HOME" || say "the sub-agents notes couldn't be taken out (see above)"
   node "$ROOT/install/keys.$EXT" uninstall "$APP_HOME" || die "keys.json couldn't be restored; mods left in place"
+  node "$ROOT/install/shell-profile.$EXT" uninstall || say "could not remove the shell profile block"
+  node "$ROOT/install/shell-profile.$EXT" clear-runtime "$STATE" || say "could not remove the shell launcher"
   for m in "${MODS[@]}"; do
     t="$APP_HOME/mods/$m"
     if [ -d "$t" ] && ours "$t"; then rm -rf "$t"; say "removed mods/$m"; fi
@@ -199,10 +205,10 @@ BUILD=$("$NODE" "$ROOT/host/main.$EXT" build | "$NODE" -e 'process.stdout.write(
 CHANNEL=$([ -n "${HERDR_CHAT_INSTALL_CMD:-}" ] && [ "$EXT" = js ] && echo release || echo clone)
 # installedAt: a chat whose host started before it, on another build, runs older code.
 # shell (Windows only): Git Bash's bash, which runs the update command (new-chat/update.js): there's no /bin/sh.
-"$NODE" -e 'const [path, host, node, hc, version, build, channel, update, pi, claude, codex, agy, omp, devin, shell] = process.argv.slice(1);
+"$NODE" -e 'const [path, host, node, hc, app, version, build, channel, update, pi, claude, codex, agy, omp, devin, shell] = process.argv.slice(1);
 const agents = Object.fromEntries(Object.entries({ pi, claude, codex, agy, omp, devin }).filter(([, v]) => v));
-require("fs").writeFileSync(path, JSON.stringify({ host, node, hc, version, build, installedAt: Date.now(), channel, update, ...agents, ...(shell ? { shell } : {}) }, null, 2) + "\n")' \
-  "$STAGE/chat/config.json" "$(native "$LINK/bin/$HOST_ENTRY")" "$(native "$NODE")" "$(native "$HC")" "$VERSION" "$BUILD" "$CHANNEL" "$INSTALL_CMD" "$(native "$BIN_pi")" "$(native "$BIN_claude")" "$(native "$BIN_codex")" "$(native "$BIN_agy")" "$(native "$BIN_omp")" "$(native "$BIN_devin")" "${WIN:+$(native "$(command -v bash)")}"
+require("fs").writeFileSync(path, JSON.stringify({ host, node, hc, app, version, build, installedAt: Date.now(), channel, update, ...agents, ...(shell ? { shell } : {}) }, null, 2) + "\n")' \
+  "$STAGE/chat/config.json" "$(native "$LINK/bin/$HOST_ENTRY")" "$(native "$NODE")" "$(native "$HC")" "$(native "$APP")" "$VERSION" "$BUILD" "$CHANNEL" "$INSTALL_CMD" "$(native "$BIN_pi")" "$(native "$BIN_claude")" "$(native "$BIN_codex")" "$(native "$BIN_agy")" "$(native "$BIN_omp")" "$(native "$BIN_devin")" "${WIN:+$(native "$(command -v bash)")}"
 for m in "${MODS[@]}"; do
   "$APP" check "$STAGE/$m" >/dev/null 2>&1 || { "$APP" check "$STAGE/$m" || true; die "mods/$m failed herdr-app check; nothing installed"; }
 done
@@ -214,6 +220,7 @@ done
 
 mkdir -p "$STATE"
 for source in "${SHELL_HELPERS[@]}"; do cp "$ROOT/$source" "$STATE/"; done
+"$NODE" "$ROOT/install/shell-profile.$EXT" runtime "$(native "$STATE")" "$(native "$NODE")" || say "could not configure the shell launcher; it will try node on PATH"
 [ "$MODS_ONLY" = 0 ] || exit 0
 
 # --- layout: a chat sub-agent's click opens the chat; new-chat's commands -------------
@@ -243,6 +250,17 @@ keyargs=()
 out=$("$NODE" "$ROOT/install/keys.$EXT" install "$APP_HOME" "${keyargs[@]+"${keyargs[@]}"}") || die "keys.json not changed (see above)"
 printf '%s\n' "$out" | sed '$d'
 SUMMARY=$(printf '%s\n' "$out" | tail -1)
+
+shell_opt_out="$STATE/no-shell-chat"
+if [ "$SHELL_CHAT" = off ]; then
+  touch "$shell_opt_out"
+  "$NODE" "$ROOT/install/shell-profile.$EXT" uninstall || say "could not remove the shell profile block"
+else
+  if [ "$SHELL_CHAT" = on ]; then rm -f "$shell_opt_out"; fi
+  if [ "$DIRECT" = 1 ] && [ ! -f "$shell_opt_out" ] && { [ "$SHELL_CHAT" = on ] || [ "$(uname -s)" = Darwin ]; }; then
+    "$NODE" "$ROOT/install/shell-profile.$EXT" install || say "could not configure the shell profile"
+  fi
+fi
 
 # --- hc templates: sub-agents that open as chats -----------------------------------
 if [ "$SUBAGENTS" = 1 ]; then

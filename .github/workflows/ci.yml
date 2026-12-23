@@ -49,6 +49,7 @@ jobs:
             test -f "$tree/install.ps1"
             test -f "$tree/install/Enable-ShellChat.ps1"
             test -f "$tree/install/Enable-ShellChat.sh"
+            test -f "$tree/install/shell-profile.js"
             test -f "$tree/bin/terminal-pane.mjs"
             test -f "$tree/bin/shell-chat.mjs"
             node "$tree/host/main.js" build

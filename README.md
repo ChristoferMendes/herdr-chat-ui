@@ -103,7 +103,8 @@ installers against the same Herdr home.
   what install changed.
 - **Options:** `--no-subagents` (no sub-agent templates or notes),
   `--no-layout` (leave your layout alone), `--mods-only` (refresh mods and shell
-  helpers without changing the layout, keys or agent setup). The full list of what install
+  helpers without changing the layout, keys or agent setup), `--no-shell-chat`
+  (disable the installer's shell hook, including on subsequent updates). The full list of what install
   changes is in [herdr-app/RECIPE.md](herdr-app/RECIPE.md).
 
 ## Quick start
@@ -179,12 +180,20 @@ or send the draft to remove it. An image pasted just before a reload can only be
 restored once its attachment file exists; the text is stored on each edit.
 
 Optional layout header: set `pane.header.content.mod` to `personal-chat-pane` in
-**your own** layout for a compact chat-aware pane header. If you also want typing
-`pi`, `claude`, or another bare agent name in a local Herdr shell to switch that
-pane to chat, source `data/herdr-chat/Enable-ShellChat.sh` from your Herdr home in
-`~/.zshrc` or `~/.bashrc`. On PowerShell, dot-source `data/herdr-chat/Enable-ShellChat.ps1`
-in `$PROFILE`. Commands with flags still run the CLI. Ctrl+D restores the same
-shell. The installer never edits your profile.
+**your own** layout for a compact chat-aware pane header.
+
+On macOS, a full install adds a removable block to the current Bash or Zsh
+startup profile. Open a new Herdr terminal after installation: a bare `pi`,
+`claude`, or other supported agent name switches that pane to chat before the
+terminal UI starts. `Ctrl+D` restores the same shell. Commands with arguments,
+existing aliases/functions, and shells outside Herdr keep their original behavior.
+Use `--no-shell-chat` to skip or remove the block. On Linux the block is opt-in
+with `--shell-chat`. On PowerShell, optionally dot-source
+`data/herdr-chat/Enable-ShellChat.ps1` from your Herdr home in `$PROFILE`.
+
+When a chat was opened separately, Ctrl+D returns to an idle shell or starts
+one in the chat's folder. It does not switch to an agent's terminal UI. Use
+`/tui` if you want to open the conversation in the agent's terminal interface.
 
 Run the full installer (not `--mods-only`) after an upgrade to enable the **+**
 menu and the chat-scoped Ctrl+D binding. The **+** integration uses the shipped
