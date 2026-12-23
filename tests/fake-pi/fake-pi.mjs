@@ -430,6 +430,10 @@ function runScenario() {
       await streamAssistant(step.assistant, ctx);
     } else if (step.tool) {
       await runTool(step.tool, ctx);
+    } else if (step.askQuestion) {
+      const { askUser } = await import("../../extension/question-tool.mjs");
+      const r = await askUser(step.askQuestion);
+      await streamAssistant({ text: r.content[0].text }, ctx);
     } else if (step.ui) {
       out({ type: "extension_ui_request", id: `ui-${++S.uiSeq}`, ...step.ui });
     } else if (step.custom) {

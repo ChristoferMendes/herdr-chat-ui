@@ -25,6 +25,11 @@ skills and sessions. This fork builds on [Adam Chmara's herdr-chat](https://gith
 - **Readable answers** - streaming markdown, highlighted code, Mermaid
   diagrams you can zoom, and tool cards with diffs and exit codes.
 - **Approvals** - allow once, always, or deny with a reason, by key.
+- **Questions** - answer agent questions in the chat, with choices, typed text,
+  or Cancel. Pi gets `ask_question` in RPC; Claude Code, Codex and ACP agents
+  get the same tool through a session-local MCP server. Native questions still
+  work. An older ACP client that ignores supplied MCP servers won't expose the
+  fallback. Restart an open chat's host with `/reload` to load the new tool.
 - **Steer or queue** - while the agent works, Enter steers it and ⌥Enter
   queues a follow-up. Queued messages can be edited, moved or removed.
 - **Pickers** - search, pin and archive models; pick a supported thinking effort

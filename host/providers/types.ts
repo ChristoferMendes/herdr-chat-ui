@@ -429,4 +429,5 @@ export type AdapterOptions = {
   /** Extra arguments for the agent (after `--` on the host's command line). */
   args: string[];
   log: (msg: string) => void;
+  questions?: import("../question-bridge.ts").QuestionTools;
 };

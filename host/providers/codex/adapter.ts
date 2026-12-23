@@ -6,6 +6,7 @@
 // elicitations), settings (model, effort, permission presets, plan mode),
 // sessions, and the settle fallback and stall watchdog.
 import { randomUUID } from "node:crypto";
+import { QUESTION_ENV, QUESTION_SERVER } from "../../question-bridge.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -282,7 +283,12 @@ export class CodexAdapter implements ProviderAdapter {
     this.asks.clear();
     const args = ["-c", "notify=[]", ...this.opts.args, "app-server"];
     host.log(`spawn ${this.opts.command} ${args.join(" ")}`);
-    const proc = new CodexProcess({ command: this.opts.command, args, cwd: this.opts.cwd, env: agentEnv() });
+    const q = this.opts.questions;
+    const key = `mcp_servers.${QUESTION_SERVER}`;
+    // The bridge URL is a session capability; do not log the real argv.
+    const questionArgs = q ? ["-c", `${key}.command=${JSON.stringify(q.command)}`, "-c", `${key}.args=${JSON.stringify(q.args)}`,
+      "-c", `${key}.env.${QUESTION_ENV}=${JSON.stringify(q.url)}`] : [];
+    const proc = new CodexProcess({ command: this.opts.command, args: [...questionArgs, ...args], cwd: this.opts.cwd, env: agentEnv() });
     this.proc = proc;
     this.flushMcp();
     this.mcp.states.clear();

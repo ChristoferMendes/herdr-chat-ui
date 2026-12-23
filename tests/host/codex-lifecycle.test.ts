@@ -141,7 +141,9 @@ test("codex: TUI hand-off runs `codex resume --no-daemon <thread>` and the chat 
     assert.equal(h.requests("thread/resume").at(-1).params.threadId, thread);
     assert.equal(h.requests("initialize").length, 2, "a fresh app-server after the TUI");
     const starts = h.codexMessages().filter((m) => m._start);
-    assert.ok(starts.every((s) => s.argv.join(" ") === "-c notify=[] app-server"), "launched with notify off, no sandbox flags");
+    assert.ok(starts.every((s) => s.argv.filter((arg: string, i: number, all: string[]) =>
+      !arg.startsWith("mcp_servers.herdr_chat_questions.") && !(arg === "-c" && all[i + 1]?.startsWith("mcp_servers.herdr_chat_questions.")),
+    ).join(" ") === "-c notify=[] app-server"), "launched with notify off, no sandbox flags");
     for (const s of starts) assert.deepEqual([s.env.HERDR_PANE_ID, s.env.HERDR_SOCKET_PATH, s.env.HERDR_ENV], [null, null, null], "Herdr's hook variables are stripped");
     h.artifact("codex-tui-handoff");
   } finally {

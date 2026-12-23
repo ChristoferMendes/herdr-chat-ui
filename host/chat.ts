@@ -137,6 +137,7 @@ export type ChatOptions = {
   imageDir?: string | null;
   /** The composer's pasted and dropped images (<stateDir>/attachments/<chat>). The folder outlives this host: main.ts removes it once the chat's pane is gone. */
   attachments: Attachments;
+  questions?: import("./question-bridge.ts").QuestionBridge;
   /** The state dir: other chats' registries (take_over) and the hand-off file (<stateDir>/handoff/<chat>.json). */
   stateDir?: string | null;
   /** The `hc` binary that watches the hand-off's terminal. */
@@ -228,6 +229,10 @@ export class Chat {
   constructor(opts: ChatOptions) {
     this.opts = opts;
     this.adapter = opts.adapter;
+    if (opts.questions) {
+      opts.questions.onAsk = (ask) => this.onAsk(ask);
+      opts.questions.onClose = (id) => { this.removeDialog(id); };
+    }
     this.timeline = this.newTimeline();
     this.render = new Renderer(opts.imageDir ?? null, (id) => this.timeline.rawOutput.get(id), opts.log);
     this.files = new FileIndex(opts.cwd);
@@ -655,10 +660,10 @@ export class Chat {
     if (!this.adapter.alive) return;
     this.stopping = true;
     this.generation++;
+    this.clearDialogs(false);
     await this.adapter.dispose();
     this.runActive = false;
     this.expectRun = 0;
-    this.clearDialogs(false);
     this.timeline.closeOpen("aborted", this.agent);
     this.releaseLock();
     this.dropQueue();
@@ -959,7 +964,7 @@ export class Chat {
     // A dialog opened inside this run can't outlive it (an aborted hook); cancel it.
     for (const [id, run] of [...this.dialogRun]) {
       if (run === this.runSeq) {
-        this.adapter.answer(id, { cancelled: true });
+        this.answerDialog(id, { cancelled: true });
         this.removeDialog(id);
       }
     }
@@ -1046,9 +1051,15 @@ export class Chat {
 
   private clearDialogs(answer: boolean): void {
     for (const d of [...this.dialogs]) {
-      if (answer) this.adapter.answer(d.id, { cancelled: true });
+      const cancelled = { cancelled: true } as const;
+      if (answer) this.answerDialog(d.id, cancelled);
+      else this.opts.questions?.answer(d.id, cancelled);
       this.removeDialog(d.id);
     }
+  }
+
+  private answerDialog(id: string, answer: AskAnswer): void {
+    if (!this.opts.questions?.answer(id, answer)) this.adapter.answer(id, answer);
   }
 
   /** The terminal title: session name, else the extension title, else the first prompt, else the agent's name. */
@@ -1352,7 +1363,7 @@ export class Chat {
     const id = String(args.dialog ?? "");
     const d = this.dialogs.find((x) => x.id === id);
     if (!d) throw new Error("That dialog is no longer open");
-    const agent = this.requireAgent();
+    this.requireAgent();
     let resp: AskAnswer;
     if (args.cancelled === true) resp = { cancelled: true };
     else if (d.method === "confirm") {
@@ -1364,8 +1375,9 @@ export class Chat {
     } else if (d.method === "questions") {
       const a = args.answers;
       if (!a || typeof a !== "object" || Array.isArray(a)) throw new Error("questions needs `answers: {questionId: string | string[]}`");
-      const answers: Record<string, string | string[]> = {};
+      const answers: Record<string, string | string[]> = Object.create(null);
       for (const [k, v] of Object.entries(a as Rec)) {
+        if (!d.questions.some((q) => q.id === k)) throw new Error(`Unknown question: ${k}`);
         if (typeof v === "string" || (Array.isArray(v) && v.every((x) => typeof x === "string"))) answers[k] = v;
         else throw new Error(`Answer for ${k} must be a string or a list of strings`);
       }
@@ -1375,7 +1387,7 @@ export class Chat {
       if (d.method === "select" && d.options && !d.options.includes(args.value)) throw new Error("Not one of the options");
       resp = { value: args.value };
     }
-    agent.answer(id, resp);
+    this.answerDialog(id, resp);
     this.removeDialog(id);
     return {};
   }

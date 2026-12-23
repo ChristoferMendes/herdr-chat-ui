@@ -20,6 +20,7 @@ import type {
 import { PI_TOOLS } from "./tools.ts";
 import { expandSkills, piSkillBlock, PiSkillFiles, userText } from "./skill.ts";
 import { typedText } from "../../skill.ts";
+import { QUESTION_ENV } from "../../question-bridge.ts";
 
 /** A message as the person typed it: Pi's expanded skill blocks back to `/skill:a /skill:b rest`. */
 const typed = (text: string) => {
@@ -214,9 +215,10 @@ export class PiAdapter implements ProviderAdapter {
     this.unechoed = [];
     this.queueOurs = false;
     const quota = quotaExtension && process.env.HERDR_CHAT_PI_QUOTA !== "0" ? ["--extension", quotaExtension] : [];
-    const args = ["--mode", "rpc", ...quota, ...this.opts.args, ...(session ? ["--session", session] : [])];
+    const questions = this.opts.questions;
+    const args = ["--mode", "rpc", ...quota, ...(questions ? ["--extension", questions.extension] : []), ...this.opts.args, ...(session ? ["--session", session] : [])];
     host.log(`spawn ${this.opts.command} ${args.join(" ")}`);
-    const env = { ...process.env, HERDR_CHAT_HOST: "1" };
+    const env = { ...process.env, HERDR_CHAT_HOST: "1", ...(questions ? { [QUESTION_ENV]: questions.url } : {}) };
     const pi = new PiProcess({ command: this.opts.command, args, cwd: this.opts.cwd, env });
     this.proc = pi;
     pi.onEvent = (rec) => this.proc === pi && this.onRecord(rec);

@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { Chat } from "./chat.ts";
 import { Attachments } from "./attachments.ts";
 import { ChatServer } from "./server.ts";
+import { QuestionBridge } from "./question-bridge.ts";
 import { Terminal } from "./terminal.ts";
 import { writeRegistry, readRegistry, pidAlive } from "./registry.ts";
 import { claimChat } from "./claim.ts";
@@ -92,7 +93,13 @@ async function serve(a: Args, extra: { hint?: string; warning?: string | null } 
   const handModel = handOver ? a.flags.get("model")?.[0] ?? null : null;
   const handThinking = handOver ? a.flags.get("thinking")?.[0] ?? null : null;
   const token = randomBytes(32).toString("hex");
-  const adapter = createAdapter(provider, { cwd, args: a.after, log, ...(agentCommand ? { command: agentCommand } : {}) });
+  const questions = process.env.HERDR_CHAT_QUESTIONS === "0" ? undefined : new QuestionBridge();
+  const questionTools = await questions?.listen(provider === "claude").catch(() => {
+    questions.close();
+    log("could not start the optional question tool bridge");
+    return undefined;
+  });
+  const adapter = createAdapter(provider, { cwd, args: a.after, log, questions: questionTools, ...(agentCommand ? { command: agentCommand } : {}) });
   log(`serve chat=${chatId} cwd=${cwd} session=${session ?? "-"} provider=${provider} cmd=${agentCommand ?? "(default)"} pid=${process.pid}`);
 
   // Images saved by an earlier run of this chat belong to items that no longer exist.
@@ -131,6 +138,7 @@ async function serve(a: Args, extra: { hint?: string; warning?: string | null } 
     afterPid: handOver ? afterPid : null,
     imageDir: join(stateDir, "images", chatId),
     attachments,
+    questions,
     stateDir,
     hcCommand: process.env.HERDR_CHAT_HC || "hc",
     ...(Number(process.env.HERDR_CHAT_HANDOFF_POLL_MS) > 0 ? { handoffPollMs: Number(process.env.HERDR_CHAT_HANDOFF_POLL_MS) } : {}),
@@ -177,6 +185,7 @@ async function serve(a: Args, extra: { hint?: string; warning?: string | null } 
     log("shutting down");
     watch?.stop();
     clearInterval(registryCheck);
+    questions?.close();
     try {
       await chat.stopAgent();
     } catch {}
@@ -192,6 +201,7 @@ async function serve(a: Args, extra: { hint?: string; warning?: string | null } 
   };
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(sig, () => void exit(0));
   process.on("exit", () => {
+    questions?.close();
     chat.killAgent();
     release();
   });

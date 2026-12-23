@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.4](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.4)
+
+- Add an `ask_question` tool to Pi RPC chats and a session-local MCP version for Claude Code, Codex and ACP agents. Both display the same questions card, with choices, free-text answers and cancellation; existing native prompts remain available.
+
 ## [0.9.3](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.3)
 
 - Enable the local Bash/Zsh chat launcher by default on macOS installs. The reversible profile hook uses the installer’s Node and Herdr paths, so bare agent commands in newly opened Herdr terminals start in Chat UI.

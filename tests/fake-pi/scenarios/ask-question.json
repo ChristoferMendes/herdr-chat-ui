@@ -1,0 +1,5 @@
+{
+  "default": [
+    { "askQuestion": { "question": "Which output format?", "options": [{ "label": "Plain text" }, { "label": "JSON" }] } }
+  ]
+}

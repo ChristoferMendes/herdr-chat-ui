@@ -5,6 +5,7 @@
 import { AcpProcess, AcpRpcError, type RequestId } from "./rpc.ts";
 import { AcpMapper, mapStopReason, mapUsage, type TextFilter, type ToolMeta } from "./mapper.ts";
 import { agentEnv } from "../env.ts";
+import { QUESTION_ENV, QUESTION_SERVER } from "../../question-bridge.ts";
 import { num, str, type ToolMap } from "../../tools.ts";
 import { AgentError } from "../types.ts";
 import type {
@@ -378,6 +379,12 @@ export class AcpAdapter implements ProviderAdapter {
     return { streaming: false, hasHistory: false };
   }
 
+  private questionServers() {
+    const q = this.opts.questions;
+    return q ? [{ name: QUESTION_SERVER, command: q.command, args: q.args,
+      env: [{ name: QUESTION_ENV, value: q.url }] }] : [];
+  }
+
   private async openNewSession(p: AcpProcess): Promise<void> {
     this.dropRun();
     this.mapper.reset();
@@ -385,7 +392,7 @@ export class AcpAdapter implements ProviderAdapter {
     this.loadedHistory = [];
     this.contextUsed = 0;
     this.cost = null;
-    const res = await p.request("session/new", { cwd: this.opts.cwd, mcpServers: [] }, 30_000);
+    const res = await p.request("session/new", { cwd: this.opts.cwd, mcpServers: this.questionServers() }, 30_000);
     const sid = str(res?.sessionId);
     if (!sid) throw new AgentError(`${this.name} did not return a sessionId`);
     this.sessionId = sid;
@@ -447,7 +454,7 @@ export class AcpAdapter implements ProviderAdapter {
     this.replayBuffer = [];
     this.loadedHistory = [];
     try {
-      const res = await p.request("session/load", { sessionId, cwd: this.opts.cwd, mcpServers: [] }, 30_000);
+      const res = await p.request("session/load", { sessionId, cwd: this.opts.cwd, mcpServers: this.questionServers() }, 30_000);
       const sid = str(res?.sessionId) ?? sessionId;
       this.sessionId = sid;
       const tail = this.mapper.finishTurn({ stopReason: "stop", model: this.modelRef() });

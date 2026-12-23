@@ -165,6 +165,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       "-p", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
       "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
       "--permission-mode", this.permissionMode, "--thinking-display", "summarized",
+      ...(this.opts.questions?.claudeFile ? ["--mcp-config", this.opts.questions.claudeFile] : []),
       ...(this.modelValue ? ["--model", this.modelValue] : []),
       ...(this.effort ? ["--effort", this.effort] : []),
       ...(this.allowBypass && !this.opts.args.some((a) => BYPASS_FLAGS.includes(a)) ? [ALLOW_BYPASS] : []),
