@@ -5,6 +5,8 @@
 //   under <data dir>/devin/cli/herdr-chat/ (sessions.ts). Its TUI opens one with `devin --resume <id>`.
 // - Its tool calls carry its own name for the tool in `_meta["cognition.ai/inferenceToolName"]` (exec, read, edit…)
 //   and a declined one as `_meta["cognition.ai/rejected"]`; a shell's exit code comes as `_meta.terminal_exit`.
+// - It takes a session/prompt while another runs (`cognition.ai/midTurnPrompts`): it moves a running shell to the
+//   background (`cognition.ai/background`), answers the new message, and replies to every prompt when the turn ends.
 // - Its replies cite files as <ref_file/> and <ref_snippet/> tags, shown as links (refs.ts).
 // - No thinking levels and no cost over ACP; its modes and models come with the session.
 // - `devin acp` ignores EOF on stdin: the shared stop() ends it with SIGTERM after its grace.
@@ -29,7 +31,9 @@ export const DEVIN_PROFILE: AcpProfile = {
   toolMeta: (u) => ({
     name: str(u._meta?.["cognition.ai/inferenceToolName"]),
     declined: u._meta?.["cognition.ai/rejected"] === true,
+    background: Boolean(u._meta?.["cognition.ai/background"]),
   }),
   replyText: refLinks,
+  midRun: (init) => (init?.agentCapabilities?._meta?.["cognition.ai/midTurnPrompts"] === true ? "prompt" : null),
   sessionBusy: /already open in another process/i,
 };

@@ -314,10 +314,11 @@ type ToolDetail =
 
 | op | args | data | notes |
 |---|---|---|---|
-| `send` | `text`, `images?: string[]` (abs paths), `mode?: "auto"\|"steer"\|"followUp"` | `{disposition: "started"\|"queued"\|"handled"\|"pending"}` | `auto`: steer while working, else prompt. `followUp` while working: held by the host until the run settles (v3.2). A leading `/name` that is a host built-in runs that built-in. Pi's prompt reply can come late or never (an extension command waiting on a dialog or `custom()`), so the host answers with Pi's `disposition` if it arrives within 1.5 s, else `pending`. Later failures arrive as a toast + notice |
-| `abort` | | `{restored: string[]}` | `clear_queue` then `abort`. `restored` is the queued text, for the composer: the steers, then the follow-ups |
+| `send` | `text`, `images?: string[]` (abs paths), `mode?: "auto"\|"steer"\|"followUp"\|"now"` | `{disposition: "started"\|"queued"\|"handled"\|"pending"}` | `auto`: steer while working, else prompt. `followUp` while working: held by the host until the run settles (v3.2). `now` while working: the run is interrupted for it ("A message now", v3.2). A leading `/name` that is a host built-in runs that built-in. Pi's prompt reply can come late or never (an extension command waiting on a dialog or `custom()`), so the host answers with Pi's `disposition` if it arrives within 1.5 s, else `pending`. Later failures arrive as a toast + notice |
+| `abort` | | `{restored: string[]}` | `clear_queue` then `abort`. `restored` is the queued text, for the composer: the steers, the message going now, then the follow-ups |
 | `dialog_answer` | `dialog`, one of `value` / `confirmed` / `cancelled: true` | `{}` | |
 | `ack_editor_text` | | `{}` | clears `state.editorText` |
+| `usage_report` | | `{at, accounts, note, error, session}` | the `/usage` panel's numbers, read from the agent now ("The /usage panel", below); up to 20 s (omp starts its CLI) |
 | `models` | | `{models: {provider,id,name,reasoning,enabled,thinkingLevels?}[]}` | `enabled` = in the user's `enabledModels`; `thinkingLevels`, when present, lists the efforts for that model (empty means none) |
 | `set_model` | `provider`, `modelId` (or `model: "provider/id"`) | `{}` | not `id`: that is the request's own id |
 | `set_thinking` | `level` | `{}` | |
@@ -351,8 +352,9 @@ type ToolDetail =
 | `name` | host | `set_name` |
 | `resume` | client | sessions picker (`sessions` / `switch_session`) |
 | `reload` | host | `resume` (restart Pi on the same session) |
+| `usage` | client | the `/usage` panel, for every agent; an agent's own `/usage` isn't listed |
 | `copy` | client | last assistant text to the clipboard |
-| `tui` | client | hand off to Pi's TUI in a terminal pane (`handoff`, then `resume` when it exits) |
+| `tui` | client | hand off to Pi's TUI in the chat's own pane (`handoff`, then the host resumes when it exits; architecture.md "The terminal UI in the chat's pane") |
 | `login`, `settings`, `scoped-models` | client | run `pi --no-session` in a terminal pane, then `resume` once it exits |
 | `fork` | client | a picker of `fork_points`, then `fork` |
 | `tree`, `export`, `hotkeys` | client | like `tui` (they need the session in Pi's TUI) |
@@ -596,6 +598,7 @@ queue: {
   steeringIds?: (string | null)[]; followUpIds?: (string | null)[];  // the host's message id; null = not the host's (no ×, ⇄ or edit)
   steeringRemovable?: boolean[]; followUpRemovable?: boolean[];      // the host can take it back now (show ×, allow edit and ⇄)
   steeringFrom?: (string | null)[]; followUpFrom?: (string | null)[]; // as in v3.1
+  now?: string;                                    // the message a run is being interrupted for, until that run settles
 };
 ```
 
@@ -606,9 +609,35 @@ Which steers can be taken back, per provider (`ProviderAdapter.canRemoveQueued` 
 | Pi | `clear_queue`, then the others re-sent as steers, in order | every entry of Pi's queue is the host's (it has their text and images) |
 | Claude Code | `control cancel_async_message {message_uuid}` | until the CLI dequeues it (`cancelled: false` → "Too late") |
 | Codex | no: `turn/steer` has no way back | never; only a follow-up the adapter holds (sent while compacting or between turns) |
-| Antigravity, omp, Devin | take no steers (`capabilities.steer: false`): every message sent mid-run is a held follow-up, `queue_move` to steer is refused | always, as a held follow-up |
+| omp, Devin | no: the agent has it at once, so it is in the timeline and never in a lane | only a follow-up |
+| Antigravity (and an omp or Devin that doesn't advertise a way in) | takes no steers (`capabilities.steer: false`): every message sent mid-run is a held follow-up, `queue_move` to steer is refused | always, as a held follow-up |
 
 Held follow-ups can always be taken back.
+
+### When a steer is read
+
+| Provider | While a command runs |
+|---|---|
+| Claude Code | At once: the host asks for `background_tasks` (Ctrl+B in its TUI), so the command goes on in the background and Claude Code reports its end itself. Only for the person's own message (not one with `from`), and once the CLI has made the command a task (after ~3 s: asked again at `task_started`) |
+| Devin | At once: a second `session/prompt` beside the running one (`agentCapabilities._meta["cognition.ai/midTurnPrompts"]`). It moves a running shell to the background itself, and answers every prompt when the turn ends: the run settles with the last answer |
+| omp | At its next step: `_session/steering` (`_meta.steering.supported`). `promptRequired` (its run is ending): the host holds the message and sends it as the next prompt |
+| Pi, Codex | At its next step: after the command |
+
+### A message now
+
+`send {mode: "now"}` while the agent works, or `queue_now` on a row, doesn't wait for that step. The same for every
+agent:
+
+- The steers the agent hadn't read leave its queue and go with the message, oldest first, as one prompt. The run is
+  interrupted (its command is stopped, an open dialog cancelled), and the prompt goes when it has settled. Until then
+  `queue.now` has its text.
+- The follow-ups stay held, for after that prompt's run. The terminal status stays `working` in between.
+- What another sender queued (`from`) is held too, and `now` from another sender is an ordinary steer: only the person
+  interrupts.
+- With a `/command` among them, the newest message goes alone (a command works only at a message's start) and the
+  others are held.
+- A message sent while `queue.now` is set joins it. `abort` gives it back in `restored`.
+- During a compaction it is an ordinary steer (an interrupt would lose the summary); idle, a prompt.
 
 ### Ops
 
@@ -618,6 +647,7 @@ Held follow-ups can always be taken back.
 |---|---|---|---|
 | `queue_remove` | `message` (an id from `state.queue`) | `{}` | the row's ×. Errors: "That message is no longer queued", "<Agent> can't take back a message it already has…", "Too late: <Agent> already took that message." |
 | `queue_edit` | `message` | `{text, images: string[]}` | the row leaves the queue; the client puts `text` and the image paths in the composer. Sending again queues it anew |
+| `queue_now` | `message` | `{}` | the row's Send now: "A message now", above. "Too late: <Agent> already took that message." when it was read meanwhile |
 | `queue_move` | `message`, `to: "steer" \| "followUp"` | `{}` | the row's ⇄. A follow-up is sent as a steer now; a steer the agent gives back joins the follow-ups' tail. Already in that lane: nothing happens |
 
 ## v3.3: sub-agent chats (no wire change)
@@ -697,6 +727,37 @@ under the composer; a click copies it.
   containing `usedPercent`, `windowMinutes`, and optional `resetsAt` in
   milliseconds). The mod accepts the old v1 key as a fallback. No credentials
   or account identifiers travel over the wire.
+
+## The /usage panel (additive)
+
+`usage_report` answers:
+
+```ts
+{
+  at: number;                    // ms
+  accounts: {                    // one per login the agent reports; [] = none
+    name: string;                // whose limits: "Claude", "Codex"
+    plan: string | null;
+    windows: { id: string; label: string; usedPercent: number; resetsAt: number | null; scope?: string }[];  // as `limits`; `scope`: the model or feature a narrower one counts
+    resets?: { available: number; expiresAt: number | null };       // free resets saved, and when the first expires (ms)
+    credits?: { label: string; value: string; usedPercent: number | null };  // paid use on top of the plan
+    breakdown?: { label: string; percent: number }[];               // what the week went to
+    daily?: { date: string; tokens: number }[];                     // YYYY-MM-DD, oldest first
+    at?: number;                 // when these were read, when before the report
+  }[];
+  note: string | null;           // why there are no accounts, for the person
+  error: string | null;          // reading them failed; `accounts` may hold the last `limits`
+  session: { models: { model: string; input: number; output: number; cacheRead: number; cacheWrite: number }[] };  // from the timeline, subagents included
+}
+```
+
+A field the agent doesn't report is left out and the panel draws nothing for it; `resets.available: 0`
+is a report and shows as none. No email, account id or credential is ever in it. The session's context
+and cost are `state.usage`. The mod (`usage.js`) asks when the panel opens, on R, and when a window it
+shows starts over; it never spends a reset.
+
+Pi's account comes from the bundled extension: the adapter runs its command `herdr-chat-usage`, which
+answers with the status `herdr-chat.usage.v1` (an account as above, JSON). Neither reaches the chat's lists.
 
 ## v3.5: updates (additive)
 

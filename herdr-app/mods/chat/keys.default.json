@@ -1,5 +1,6 @@
 {
   "steer": "enter",
+  "sendNow": "cmd-enter",
   "followUp": "alt-enter",
   "model": "cmd-shift-m",
   "effort": "cmd-shift-t",

@@ -32,22 +32,23 @@ Konsole's Ctrl+Alt+T).
 
 | Action | Default | What it does |
 |---|---|---|
-| `steer` | ↩ (`enter`) | Sends the message. While the agent works, it **steers**: the message joins the blue "Steer: next turn" lane and reaches the agent at its next step. |
-| `followUp` | ⌥↩ (`alt-enter`) | Sends the message. While the agent works, it **queues a follow-up**: the message waits in the yellow "Follow-up: after this run" lane and is sent when the run ends, one per run. |
+| `steer` | ↩ (`enter`) | Sends the message. While the agent works, it **steers**: the message waits in the blue "On its way" lane and the agent reads it at its next step. With nothing typed, a second Enter sends the waiting message **now** (a double press doesn't). |
+| `sendNow` | ⌘↩ (`cmd-enter`; `ctrl-enter` on Linux and Windows) | Sends the message **now**: what the agent is doing is interrupted, a running command included, and it reads the message first. With nothing typed, it does so for the newest waiting message, a follow-up too. |
+| `followUp` | ⌥↩ (`alt-enter`) | Sends the message. While the agent works, it **queues a follow-up**: the message waits in the yellow "Follow-up" lane and is sent when the run ends, one per run. |
 | `model` | ⇧⌘M (`cmd-shift-m`) | Opens the model picker. Press it again to close the picker. |
 | `effort` | ⇧⌘T (`cmd-shift-t`) | Opens the model picker with the current model’s effort options. |
 | `cycleEffort` | none | Switches to the next thinking level the model allows, wrapping around, and says it in the hint line ("Thinking: high"). It works only in the composer, and not while a menu is open. |
 | `mode` | ⇧⌘A (`cmd-shift-a`) | Opens the picker for agents that offer permission modes, including Claude Code and Devin. |
 | `cycleMode` | ⇧⇥ (`shift-tab`) | Switches to the next permission mode. For an agent with no permission modes (Pi), it switches to the next thinking level. It works only in the composer, and not while a menu is open. |
 | `stop` | ⌃C (`ctrl-c`) | Stops the agent's run. Esc stops it too. |
-| `tui` | ⌥⌘T (`cmd-alt-t`) | Continues the chat in the agent's own terminal UI (`/tui`). Also available as **Terminal** in the Personal pane header. |
+| `tui` | ⌥⌘T (`cmd-alt-t`) | Continues the chat in the agent's own terminal UI (`/tui`), in the chat's pane. Also available as **Terminal** in the Personal pane header, where **Chat** then goes back. Quitting the terminal UI, or Continue as chat, goes back too. |
 | `exitChat` | Ctrl+D (`ctrl-d`) | Closes the selected chat pane and returns to the shell, even outside its composer. With a draft or a running turn, press it again to confirm. |
 | `resume` | ⇧⌘R (`cmd-shift-r`) | Opens the sessions picker (`/resume`). |
 | `latest` | ⇧⌘B (`cmd-shift-b`) | Scrolls to the latest message. |
 | `focusComposer` | ⌘L (`cmd-l`) | Puts the keyboard back in the composer and closes an open picker. |
 | `newChat` | ⇧⌘N (`cmd-shift-n`) | Opens a new chat tab with the same agent in the same folder. |
 
-`steer` and `followUp` work in the composer only. In a menu Enter picks, and
+`steer`, `sendNow` and `followUp` work in the composer only. In a menu Enter picks, and
 on an approval card with nothing typed it answers. Shift+Enter is always a new
 line. If you unbind `steer` (or move it to another chord), Enter in the composer
 types a new line.
@@ -80,20 +81,29 @@ With nothing typed in the composer, a card the agent waits on takes the keys:
 ## The queue
 
 The lanes above the composer hold what you sent while the agent works, oldest
-first. On each row you can:
+first. The blue lane says what a message waits for ("after $ npm test"). On each
+row you can:
+- **Send now**: the agent is interrupted, and reads it (with the other messages
+  it hadn't read yet) at once. The follow-ups stay for after that;
 - click it: the text (and its images) goes back into the composer and leaves
   the queue. Sending puts it back: a follow-up back with the follow-ups, a
   steer as a steer;
-- ⇄: a follow-up steers now; a steer waits for the run's end instead;
+- ⇄: a follow-up goes in at the agent's next step; a steer waits for the run's end instead;
 - ×: remove it.
 
 Esc while the agent works stops it, and both lanes come back into the composer.
 
 A steer that the agent already has can't always be taken back. Pi and Claude
 Code let it go until the agent takes it. Codex has no way back, so its steer
-rows have no ×, ⇄ or click. Antigravity takes no steers: Enter while it
-works queues a follow-up too. Follow-ups always do: the chat holds them, not
-the agent.
+rows have no ×, ⇄ or click. Devin and omp have a message the moment you send it,
+so it goes straight into the conversation. Antigravity takes no steers: Enter while
+it works queues a follow-up too. Follow-ups can always be taken back: the chat
+holds them, not the agent.
+
+Claude Code and Devin don't wait for a running command: it goes on in the
+background, and they read your message at once. (Claude Code can move a command
+once it has run for about 3 seconds.) Pi, Codex and omp read it when the command
+ends; Send now stops the command.
 
 The keys that open a chat (the launcher, ⌘I by default, and one per agent)
 aren't chat keys: they are Herdr's global keys. Set them in the `"global"`

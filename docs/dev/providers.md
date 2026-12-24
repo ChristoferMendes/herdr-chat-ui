@@ -62,7 +62,7 @@ These are refined after the Claude and Codex research.
 
 ### Commands (core → adapter)
 
-- `prompt {text, images, mode: auto|steer|followUp}`, `abort`, `answer {askId, value}`. The core holds follow-ups itself while a run is on (protocol v3.2), so an adapter sees `followUp` only in its own edge cases
+- `prompt {text, images, mode: auto|steer|followUp, soon}` (`soon`: the person's own message: an agent that can moves the command it waits on to the background; resolves `refused` when its run is ending: the core holds the message), `abort`, `answer {askId, value}`. The core holds follow-ups itself while a run is on (protocol v3.2), so an adapter sees `followUp` only in its own edge cases
 - optional `canRemoveQueued(id)` / `removeQueued(id)`: take back a queued message the agent hasn't taken yet (Pi: clear and re-add; Claude Code: `cancel_async_message`; Codex: none)
 - `listModels`, `setModel`, `setThinking`, `compact`, `newSession`, `switchSession`, `setName`
 - `sessions: SessionSource`: where /resume's sessions come from. `{kind: "files", files(current, scope), describe(path)}` (Pi, Claude Code: the core reads and caches them, `host/sessions.ts`) or `{kind: "agent", list(scope)}` (Codex: `thread/list`, a page at a time). The core lists, searches (name, first message, folder) and marks each `here` the same way for every agent
@@ -75,7 +75,7 @@ These are refined after the Claude and Codex research.
 
 | capability | Pi | Claude Code | Codex | Antigravity | omp | Devin |
 |---|---|---|---|---|---|---|
-| `steer`, `followUp` | yes | yes | yes | no (the host holds mid-run messages) / yes | no (as Antigravity; omp's `_session/steering` is untested) / yes | no (as Antigravity) / yes |
+| `steer`, `followUp` | yes | yes | yes | no (the host holds mid-run messages) / yes | yes (`_session/steering`, when it advertises it) / yes | yes (a second `session/prompt`, when it advertises `midTurnPrompts`) / yes |
 | `thinkingLevels` | off…xhigh | the model's efforts | the model's efforts | the model's thought levels | its `thinking` option's levels (off, auto, the model's) | none |
 | `permissions` + `permissionModes` | no (Pi has no approvals) | yes: Ask, Accept edits, Plan, Auto (+ Bypass when the user opted in: settings default to it, or `claude.args` carry the bypass flag) | yes: Ask first, Read only, Auto, Auto-review, Full access, Plan | yes: Ask, Accept edits, Auto, Plan | yes: Default, Plan | yes: its modes (Code, Ask, Plan, Bypass…), from its session |
 | `extensionUi` (statuses, widgets) | yes | no | no | no | no |
@@ -112,6 +112,19 @@ To add limits to an adapter, map the agent's own report to `UsageLimit[]` (`host
 Emit `{type: "limits", limits}` with every window the agent reports, each time it reports them: each report replaces the last, and `[]` clears it.
 A report that doesn't carry windows emits nothing, so the last report stays.
 
+`/usage` is a panel of its own (protocol.md "The /usage panel"), filled by the optional `accountUsage()`,
+which reads the account when it is called and returns `AccountUsage[]`, or a `note` for the person when there is none:
+
+| Agent | Source | Reports |
+|---|---|---|
+| Pi | the chat's extension (`extension/herdr-chat-quota.ts`), with Pi's own ChatGPT login | plan, windows, a model's own windows, free resets, credits |
+| Claude Code | `get_usage` (`claude/usage.ts`) | plan, windows, a model's own windows, extra usage, what the week went to |
+| Codex | `account/rateLimits/read` and `account/usage/read` (`codex/usage.ts`) | plan, windows, a model's own windows, free resets, credits, tokens per day |
+| omp | `omp usage --json --redact` (`omp/usage.ts`) | each login's plan, windows and free resets |
+| Antigravity, Devin | none | the session only |
+
+Map only numbers, labels and plan names: these answers also carry emails and account ids.
+
 ## Process (one host process per chat)
 
 - **One host per chat.** A host claims its chat before it writes the
@@ -135,4 +148,4 @@ A report that doesn't carry windows emits nothing, so the last report stays.
 1. `host/providers/<id>/`: the adapter (`ProviderAdapter`; an ACP agent: an `AcpProfile` of `acp/adapter.ts`), its `tools.ts` (ToolMap), a fake agent under `tests/fake-<id>/`, host tests.
 2. Register it in `host/providers/index.ts` (with `herdrApp` when Herdr names it differently), and its name and icon in `herdr-app/mods/chat/util.js` (`PROVIDER_NAMES`, `icons/providers/<id>.svg`).
 3. The launcher's entry (`herdr-app/mods/new-chat/main.js` `CHOICES`, and `HERDR_AGENTS` there and in chat-menu for Herdr's names of it), its `tuiSession` for Continue as chat (`host/providers/<id>/tui.ts`), its key name (`install/keys.ts`), its template in the sub-agents note and, if it reads one, its instruction file (`install/instructions.ts`), `PROVIDERS` in `install/app.sh`, and `updateArgv` in `herdr-app/mods/new-chat/update.js`.
-4. An agent that can't take a message mid-run says `capabilities.steer: false`: the host then holds every such message as a follow-up (protocol.md v3.2).
+4. An agent that can't take a message mid-run says `capabilities.steer: false`: the host then holds every such message as a follow-up (protocol.md v3.2). An ACP agent that can says how in its profile's `midRun`. "Send now" needs nothing: it is `clearQueue`, `abort` and a `prompt`.

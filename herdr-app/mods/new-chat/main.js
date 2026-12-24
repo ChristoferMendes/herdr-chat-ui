@@ -17,7 +17,11 @@
 //   (not in another machine's space or terminal: it says so); `new-chat.terminal`: a shell tab;
 // - `new-chat.continue:<terminal>`: chat-menu's Continue as chat (an agent's
 //   TUI handed over to a chat on its session, see continueAsChat);
-//   `new-chat.continue`: the same on the focused terminal (the "continue" key);
+//   `new-chat.continue`: the same on the focused terminal (the "continue" key); on the terminal
+//   UI of a chat (its Terminal button, /tui), both show that chat again;
+// - `new-chat.chat:<terminal>`: that, whatever the terminal UI is doing (the pane header's Chat button);
+// - `new-chat.tui:<tab>:<pane>:<terminal>:<input>`: from a chat whose pane is becoming its agent's
+//   terminal UI (TuiPanes);
 // - `new-chat.update-check`: the update questions now, the release lookup too (update.js;
 //   they also run a few seconds after this block starts, an install reloads it, and
 //   once an hour, with the lookup at most once a day).
@@ -105,20 +109,27 @@ async function openFromShell(command) {
   // chat mount now and wait for a fresh cwd sample before starting its agent.
   const probeAt = kind === "shell-live" ? null : Date.now() + 700;
   const cwd = !probeAt && path ? decodeURIComponent(path) : null;
+  // After Ctrl+D the host's pane may still be disappearing from the app.
+  await swapPane(() => {
+    const pane = panes().find((p) => p.terminal === terminal);
+    if (!pane || machineOf(pane.tab)) throw new Error("The shell is not in a local Herdr pane.");
+    return { action: "open", provider, terminal, pane: pane.pane, tab: pane.tab, ...(probeAt ? { probeAt } : { cwd: cwd || pane.cwd || home() }) };
+  });
+}
+
+/**
+ * A pane swap in one write of the layout document (bin/terminal-pane.mjs, whose header has the actions), tried once
+ * more while the layout is still changing: `request()` is asked each time. Returns {shown, running}.
+ */
+async function swapPane(request) {
   const cfg = await chatConfig();
   const local = (id) => !machineOf(id);
   for (let attempt = 0; ; attempt++) {
-    const live = panes();
-    const pane = live.find((p) => p.terminal === terminal);
-    if (!pane || !local(pane.tab)) throw new Error("The shell is not in a local Herdr pane.");
-    const request = { action: "open", provider, terminal, pane: pane.pane, tab: pane.tab,
-      ...(probeAt ? { probeAt } : { cwd: cwd || pane.cwd || home() }),
-      expected: { tabs: spaces().flatMap((s) => s.tabs.map((t) => t.id)).filter(local), panes: live.map((p) => p.pane).filter(local) } };
-    const r = await exec(cfg.node || "node", [`${appHome()}/data/herdr-chat/terminal-pane.mjs`, cfg.hc || "hc", JSON.stringify(request)], { timeout: 5000 });
-    if (r.code === 0) return;
+    const expected = { tabs: spaces().flatMap((s) => s.tabs.map((t) => t.id)).filter(local), panes: panes().map((p) => p.pane).filter(local) };
+    const r = await exec(cfg.node || "node", [`${appHome()}/data/herdr-chat/terminal-pane.mjs`, cfg.hc || "hc", JSON.stringify({ ...request(), expected })], { timeout: 5000 });
+    if (r.code === 0) { try { return JSON.parse(r.stdout); } catch { return { shown: [], running: [] }; } }
     const error = r.stderr.trim();
-    // After Ctrl+D the host's pane may still be disappearing from the app.
-    if (attempt > 0 || !error.startsWith("The layout is changing.")) throw new Error(error || "Could not open the chat in this pane.");
+    if (attempt > 0 || !error.startsWith("The layout is changing.")) throw new Error(error || "The panel couldn't be switched.");
   }
 }
 
@@ -163,6 +174,8 @@ export function agentOf(t) {
 export function cantContinue(t) {
   if (!t || t.state !== "live") return { why: "not live" };
   if (t.labels?.["herdr-chat.chat"]) return { why: "already a chat" };
+  // A chat's own terminal UI: its chat is behind it, whichever agent it is.
+  if (t.labels?.["herdr-chat.tui"]) return ["working", "blocked"].includes(word(t.status)) ? { why: "Wait for the run to end, then Continue as chat.", note: "Wait for the run to end" } : null;
   if (!agentOf(t)) return { why: "not an agent's TUI" };
   // Antigravity's conversation is the file its TUI has open, which Windows doesn't list (host/providers/agy/tui.ts).
   if (agentOf(t) === "agy" && WIN) return { why: "Antigravity can't continue as a chat on Windows: use /resume in a new Antigravity chat.", note: "Not on Windows" };
@@ -247,6 +260,7 @@ export async function continueAsChat(addr, cx) {
   const t = term(addr || focused()?.terminal);
   const no = cantContinue(t);
   if (no) throw new Error(no.note ? no.why : `Not an agent's TUI that can continue as a chat: ${no.why}.`);
+  if (t.labels?.["herdr-chat.tui"]) return showChatAgain(t.address, cx);
   const agent = agentOf(t);
   const g = await hc(["get", t.address, "--json"]);
   if (g.code !== 0) throw new Error(`hc get ${t.address}: ${g.stderr.trim()}`);
@@ -372,6 +386,75 @@ function focusRestoredShell(command, cx) {
   });
 }
 
+/**
+ * Back from an agent's terminal UI to the chat behind it: the chat takes the pane, then the TUI ends and the chat's
+ * host resumes the session (it waits for the TUI's process to be gone). A TUI with no chat behind it (Open as tab)
+ * just ends: its chat, still on screen, resumes the same way.
+ */
+async function showChatAgain(terminal, cx) {
+  setShared(`chat.tui.back.${terminal}`, true); // the chat's banner says it's coming back, not that the TUI is open
+  try {
+    const { shown } = await swapPane(() => ({ action: "chat", terminal }));
+    if (shown.length) await focusShown(shown[0], cx);
+    run("terminal.kill", { terminal });
+  } catch (e) {
+    setShared(`chat.tui.back.${terminal}`, null);
+    throw e;
+  }
+}
+
+// The app takes the swap in a moment later: then the chat gets the keyboard, unless the person went elsewhere.
+async function focusShown({ tab, pane }, cx) {
+  for (let i = 0; i < 60 && !panes().some((p) => p.pane === pane && p.mod === "chat"); i++) await cx.sleep(30);
+  if (focused()?.tab === tab) run("pane.focus", { pane });
+}
+
+// The chats behind their agent's terminal UI. Herdr unmounts a hidden view, so while a chat waits there this block
+// acts for it: once the TUI ends (quit, killed, its pane closed, or gone with a restart of the core), the chat is
+// shown again; and a jump to the chat's agent, whose host has a hidden pane, lands on the TUI.
+class TuiPanes {
+  constructor(cx) {
+    this.running = new Set(); // the TUIs' terminals
+    this.typing = null; // the one that has the keyboard, or had it as it ended
+    this.busy = false;
+    this.retryAt = Date.now() + 1500; // once at start: a TUI may have ended while no app ran
+    cx.timer.every(250, (cx) => this.tick(cx));
+  }
+
+  started(command, cx) {
+    const [, tab, pane, terminal, input] = command.split(":");
+    focusRestoredShell(`:${tab}:${pane}:${terminal}`, cx);
+    cx.timer.after(1500, () => this.running.add(terminal)); // (terminals() learns of a new one a moment late)
+    if (!input) return;
+    hc(["wait", terminal, "--timeout", "30", "--json"])
+      .then(() => hc(["send", terminal, decodeURIComponent(input), "--if", "idle", "--json"])).catch(() => {});
+  }
+
+  tick(cx) {
+    const live = new Map(terminals().filter((t) => t.state === "live").map((t) => [t.address, t]));
+    const at = focused()?.pane ? live.get(panes().find((p) => p.pane === focused().pane)?.terminal) : null;
+    if (!this.typing || live.has(this.typing)) this.typing = this.running.has(at?.address) ? at.address : null;
+    const chat = at?.labels?.["herdr-chat.chat"];
+    const tui = chat && [...this.running].find((a) => live.get(a)?.labels?.["herdr-chat.tui"] === chat);
+    const pane = tui && panes().find((p) => p.terminal === tui && p.tab === focused().tab);
+    if (pane) run("pane.focus", { pane: pane.pane });
+    const ended = [...this.running].some((a) => !live.has(a));
+    if (this.busy || Date.now() < (this.retryAt ?? 0) || (!ended && this.retryAt === null)) return;
+    this.busy = true;
+    this.retryAt = null;
+    cx.spawn(async (cx) => {
+      try {
+        const { shown, running } = await swapPane(() => ({ action: "settle" }));
+        this.running = new Set(running);
+        for (const s of shown) if (s.terminal === this.typing) await focusShown(s, cx);
+        this.typing = null;
+      } catch {
+        this.retryAt = Date.now() + 1000; // the layout was changing, or no core yet
+      } finally { this.busy = false; }
+    });
+  }
+}
+
 // The floating block: commands only, nothing drawn.
 class Commands {
   constructor(cx) {
@@ -390,6 +473,7 @@ class Commands {
     // An update the question started: its end (checkRunning does nothing while none runs). On
     // success question 2, once the question (it polls every second) has closed.
     cx.timer.every(3000, () => void checkRunning().then((ok) => ok && cx.timer.after(1500, () => void checkHosts())).catch(() => {}));
+    const tuis = new TuiPanes(cx);
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -404,10 +488,12 @@ class Commands {
           }
           else if (c.startsWith("focus-shell:")) focusRestoredShell(c, cx);
           else if (c.startsWith("shell:") || c.startsWith("shell-live:")) await openFromShell(c);
+          else if (c.startsWith("tui:")) tuis.started(c, cx);
+          else if (c.startsWith("chat:")) await showChatAgain(c.slice(5), cx);
           else if (c === "continue" || c.startsWith("continue:")) await continueAsChat(c.slice(9), cx);
           else if (c === "update-check") await updates(true);
         } catch (e) {
-          toast({ title: c.startsWith("continue") ? "Continue as chat" : failTitle(choice), body: String(e?.message ?? e), level: "error" });
+          toast({ title: c.startsWith("chat:") ? "Back to chat" : c.startsWith("continue") ? "Continue as chat" : failTitle(choice), body: String(e?.message ?? e), level: "error" });
         }
       }
     });

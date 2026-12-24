@@ -7,8 +7,9 @@
 // so the wrapper's key_context says which keys we want right now:
 //   HerdrChatMenu     a menu is open: ↑ ↓ Enter Tab Esc drive it
 //   HerdrChatEmpty    nothing typed (or a recalled prompt): ↑ ↓ walk history
-//   HerdrChatComposer text typed: Enter sends (steers while working), Alt+Enter
-//                  queues a follow-up, Shift+Enter is a newline
+//   HerdrChatComposer text typed: Enter sends (steers while working), Ctrl/Cmd+Enter
+//                  interrupts and sends now, Alt+Enter queues a follow-up, Shift+Enter
+//                  is a newline
 //   HerdrChatAsk      a permission card is open and nothing is typed: 1–9
 //                  choose, ↑ ↓ move, Enter answers, Esc denies
 //   HerdrChatQuestions the same for a questions card, and Space ticks
@@ -31,7 +32,7 @@ export function bindComposerKeys(cx) {
   const contexts = [...menus, "HerdrChatEmpty", "HerdrChatComposer", "HerdrChatAsk", "HerdrChatQuestions"];
   const b = [];
   for (const ctx of contexts) {
-    // Sending (Enter steers, Alt+Enter queues a follow-up) is the `steer` and `followUp` shortcuts
+    // Sending (Enter steers, Alt+Enter queues a follow-up…) is the `steer`, `sendNow` and `followUp` shortcuts
     // (shortcuts.js), so the person can rebind them; in a menu and on an approval card Enter stays ours.
     if (menus.includes(ctx) || CARDS.includes(ctx)) b.push({ keystroke: "enter", action: "herdrchat_enter", context: `${ctx} > Input` });
     b.push({ keystroke: "escape", action: "herdrchat_escape", context: ctx });
@@ -331,7 +332,7 @@ export class Composer {
       .bg(stop ? t.foreground : typed ? t.solid : t.raised)
       .text_color(stop ? t.background : typed ? t.solid_foreground : t.dim)
       .hover((s) => s.opacity(0.85))
-      .tooltip(stop ? `Stop (Esc${stopKey ? ` · ${stopKey}` : ""})` : working ? "Steer (Enter)" : "Send (Enter)")
+      .tooltip(stop ? `Stop (Esc${stopKey ? ` · ${stopKey}` : ""})` : "Send (Enter)")
       .on_click((_e, cx) => c.action(stop ? "herdrchat_stop" : "herdrchat_enter", cx))
       .child(icon(stop ? "square" : "arrow-up", stop ? 11 : 15));
     return v_flex().w_full().rounded(14).border_1().border_color(this.focused ? alpha(t.accent, 0.55) : t.input).bg(t.surface)

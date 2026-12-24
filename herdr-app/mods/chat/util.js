@@ -169,6 +169,9 @@ export function resetTime(ts, now = Date.now()) {
   return ts > now && ts - now < 6 * 86400000 ? `${DAYS[d.getDay()]} ${hm}` : `${d.getDate()} ${MONTHS[d.getMonth()]} ${hm}`;
 }
 
+// "Tue 22 Dec".
+export const dayMonth = (d) => `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+
 export function absTime(ts) {
   if (!ts) return "";
   const d = new Date(ts);

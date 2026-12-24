@@ -6,16 +6,16 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, HoverCard, Popover } from "gpui-base";
-import { alpha, icon, money, providerIcon, resetTime, spans, spansText } from "./util.js";
+import { alpha, icon, money, providerIcon, resetTime, spans, spansText, spinner } from "./util.js";
 import { withKey } from "./shortcuts.js";
 import { planProgress, planSteps } from "./cards.js";
-import { fitQuota, isQuotaStatus, QUOTA_BAR_GAP, QUOTA_BAR_WIDTH, QUOTA_PADDING, QUOTA_WINDOW_GAP, quotaWindows } from "./quota.js";
+import { fitQuota, isQuotaStatus, limitTitle, QUOTA_BAR_GAP, QUOTA_BAR_WIDTH, QUOTA_PADDING, QUOTA_WINDOW_GAP, quotaWindows } from "./quota.js";
 
 const STATUS_MAX = 28;
 // A text chip's width estimate (px), its text cut at `max` characters.
 const chipW = (text, max = Infinity) => Math.min(max, [...text].length) * 6.3 + 18;
 // Match the Pi footer's thresholds for remaining quota.
-const quotaColor = (remaining, t) => remaining >= 50 ? t.ansi2 : remaining >= 20 ? t.ansi3 : t.ansi1;
+export const quotaColor = (remaining, t) => remaining >= 50 ? t.ansi2 : remaining >= 20 ? t.ansi3 : t.ansi1;
 
 // The footer's reserve right of its left-hand chips (the gap before the send button): the limits
 // and the statuses both fit inside what it leaves.
@@ -26,7 +26,7 @@ function limitsTip(limits, account, now) {
   return [`${account} subscription quota`, ...rows].join(" · ");
 }
 
-function quotaTrack(remaining, color, width, height, motionId) {
+export function quotaTrack(remaining, color, width, height, motionId) {
   return div().w(width).h(height).rounded(height / 2).bg(alpha(color, 0.20)).overflow_hidden().flex_none()
     .child(div().h_full().w(width * remaining / 100).rounded(height / 2).bg(color)
       .when(Boolean(motionId), (e) => e.id(motionId).transition("width", { duration: 200, easing: "ease-out" })));
@@ -55,7 +55,7 @@ function surface(t) {
   return v_flex().p(4).gap(1).rounded(10).border_1().border_color(t.border).bg(t.popover).shadow_md();
 }
 
-function quotaResetIn(resetsAt, now) {
+export function quotaResetIn(resetsAt, now) {
   const minutes = Math.floor((resetsAt - now) / 60_000);
   if (minutes < 1) return "< 1m";
   const hours = Math.floor(minutes / 60);
@@ -69,10 +69,9 @@ function quotaCard(limits, account, now, t) {
       .child(icon("circle-half", 14).text_color(t.accent)).child(`${account} subscription quota`))
     .children(limits.map(({ label, remainingPercent, usedPercent, resetsAt }, i) => {
       const color = quotaColor(remainingPercent, t);
-      const title = label === "5h" ? "5-hour limit" : label === "week" || label === "7d" ? "Weekly limit" : label;
       return v_flex().gap(5).when(i > 0, (e) => e.pt(9).border_t_1().border_color(t.border))
         .child(h_flex().justify_between().items_center().gap(10).text_size(12)
-          .child(div().text_color(t.foreground).child(title))
+          .child(div().text_color(t.foreground).child(limitTitle(label)))
           .child(h_flex().items_center().gap(4).flex_none()
             .child(div().text_color(color).font_semibold().child(`${remainingPercent}%`))
             .child(div().text_size(11).text_color(t.muted).child("remaining"))))
@@ -138,7 +137,7 @@ export function footerControls(v, t, { width }) {
     const account = provider !== "pi" ? v.providerName() : model?.provider === "anthropic" ? "Claude" : "Codex";
     const tip = limitsTip(limits, account, now);
     left.push(HoverCard.new("quota-details").anchor("bottom_left").open_delay(350).close_delay(150)
-      .trigger(chipEl("chip-limits", t).accessibility_label(tip).px(QUOTA_PADDING).gap(QUOTA_WINDOW_GAP).text_size(11.5)
+      .trigger(chipEl("chip-limits", t, { onClick: (_e, cx) => v.control("chip:usage", cx) }).accessibility_label(tip).px(QUOTA_PADDING).gap(QUOTA_WINDOW_GAP).text_size(11.5)
         .on_hover((hovered, cx) => { if (hovered) cx.notify(); })
         .children(fit.shown.map((w) => quotaMeter(w, fit, t))))
       .content(quotaCard(limits, account, now, t)));
@@ -251,18 +250,34 @@ export function widgetTray(v, list, t) {
 // "Report from t7 review".
 export function queueLabels(s) {
   const label = (k, x, from) => (from ? [`Report from ${from}`, x.trim()] : [k, x]);
-  return [...s.queue.steering.map((x, i) => label("Steer", x, s.queue.steeringFrom?.[i])),
+  return [...(s.queue.now ? [["Now", s.queue.now]] : []), ...s.queue.steering.map((x, i) => label("Steer", x, s.queue.steeringFrom?.[i])),
     ...s.queue.followUp.map((x, i) => label("Follow-up", x, s.queue.followUpFrom?.[i]))];
 }
 
+// What the agent is busy with: the title of the command (or other tool) it waits on, or null.
+export function busyWith(items) {
+  const it = items.findLast((i) => i.kind === "tool" && !i.parent && (i.status === "running" || i.status === "pending"));
+  return it?.title || null;
+}
+
+// The message the person would send now with nothing typed: the newest of theirs that waits for the agent.
+// `any`: a follow-up too (always so for an agent that takes nothing mid-run: Enter put it there).
+export function waitingId(s, any = false) {
+  const q = s.queue ?? {};
+  const own = (ids, from) => (ids ?? []).filter((id, i) => id && !from?.[i]).at(-1) ?? null;
+  return own(q.steeringIds, q.steeringFrom) ?? (any || s.capabilities?.steer === false ? own(q.followUpIds, q.followUpFrom) : null);
+}
+
 // The two lanes just above the composer (protocol v3.2), each first in,
-// first out: steering (blue, the agent's next turn), then the follow-ups
-// (yellow, after this run). A row the host can take back (queue.*Removable)
+// first out: steering (blue, the agent's next step), then the follow-ups
+// (yellow, after this run). "Send now" on the person's own rows interrupts the
+// agent for it; the message it is stopping for has a row of its own on top. A row the host can take back (queue.*Removable)
 // opens for editing on a click, and has ⇄ (to the other lane) and ×.
 // A report's row says who sent it.
 export function queueChips(v, s, t) {
   const q = s.queue ?? {};
-  const lane = (kind, texts, ids, removable, from, color, iconName, title) => {
+  const busy = busyWith(v.store.items);
+  const lane = (kind, texts, ids, removable, from, color, iconName, title, when) => {
     if (!texts?.length) return null;
     const rows = texts.map((x, i) => {
       const id = ids?.[i] ?? null;
@@ -281,19 +296,27 @@ export function queueChips(v, s, t) {
           .on_click((_e, cx) => v.control(`queue:edit:${id}`, cx)))
         .when(Boolean(who), (e) => e.child(div().flex_none().text_color(t.dim).child(`Report from ${who}`)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(text))
+        .when(Boolean(id) && !who, (e) => e.child(div().id(`queued-now-${kind}-${i}`).flex_none().px(7).py(2).rounded(5).cursor_pointer()
+          .text_size(11).font_medium().text_color(color).bg(alpha(color, 0.12)).hover((st) => st.bg(alpha(color, 0.24)))
+          .tooltip("Interrupt the agent, so it reads this now")
+          .on_click((_e, cx) => { cx.stop_propagation(); v.control(`queue:now:${id}`, cx); }).child("Send now")))
         .when(movable, (e) => e.child(btn("move",
-          kind === "steer" ? "Move to the follow-ups (after this run)" : "Steer with it now (next turn)", "move")))
+          kind === "steer" ? "Leave it for after this run" : "Send it at the agent's next step", "move")))
         .when(can, (e) => e.child(btn("remove", "Remove from the queue", "remove")));
     });
     return v_flex().w_full().rounded(10).border_1().border_color(alpha(color, 0.35)).bg(alpha(color, 0.07)).overflow_hidden()
       .child(h_flex().h(22).px(10).gap(6).items_center().text_size(11).text_color(color)
-        .child(icon(iconName, 11)).child(div().child(title)).child(div().text_color(t.dim).child(texts.length > 1 ? `· ${texts.length}` : "")))
+        .child(icon(iconName, 11)).child(div().flex_none().child(texts.length > 1 ? `${title} · ${texts.length}` : title))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(when)))
       .children(rows);
   };
-  const steer = lane("steer", q.steering, q.steeringIds, q.steeringRemovable, q.steeringFrom, t.ansi4, "corner-up-right", "Steer: next turn");
-  const follow = lane("followUp", q.followUp, q.followUpIds, q.followUpRemovable, q.followUpFrom, t.ansi3, "clock", "Follow-up: after this run");
-  if (!steer && !follow) return null;
-  return v_flex().w_full().gap(6).children([steer, follow].filter(Boolean));
+  const steer = lane("steer", q.steering, q.steeringIds, q.steeringRemovable, q.steeringFrom, t.ansi4, "corner-up-right", "On its way", busy ? `after ${busy}` : "at the agent's next step");
+  const follow = lane("followUp", q.followUp, q.followUpIds, q.followUpRemovable, q.followUpFrom, t.ansi3, "clock", "Follow-up", "after this run");
+  const now = q.now ? h_flex().id("queued-now").w_full().min_h(28).px(10).gap(6).items_center().rounded(10).border_1().border_color(alpha(t.accent, 0.45)).bg(alpha(t.accent, 0.1)).text_size(12)
+    .child(spinner(11, t.accent)).child(div().flex_none().text_size(11).text_color(t.accent).child("Sending now"))
+    .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(q.now.trim())) : null;
+  const all = [now, steer, follow].filter(Boolean);
+  return all.length ? v_flex().w_full().gap(6).children(all) : null;
 }
 
 // The plan strip, right above the composer: "2/5", a progress bar and the

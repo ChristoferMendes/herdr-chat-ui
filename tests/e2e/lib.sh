@@ -340,6 +340,7 @@ install_mods() {
   [ ! -d "$HERDR_APP_HOME/mods/chat-agents" ] || "$NODE" "$REPO/install/mods.ts" bases "$HERDR_APP_HOME/mods" "$HERDR_APP_HOME/mods" >>"$LOG"
   if [ -d "$HERDR_APP_HOME/mods/chat" ]; then
     mkdir -p "$STATE"
+    cp "$REPO/bin/terminal-pane.mjs" "$STATE/" # the pane swaps (install/app.sh SHELL_HELPERS)
     python3 - "$HERDR_APP_HOME/mods/chat/config.json" "$STATE/settings.json" "$REPO/bin/herdr-chat-host" "$NODE" "$extra" "$(command -v hc)" <<'EOF'
 import json, sys
 path, settings, host, node, extra, hc = sys.argv[1:]

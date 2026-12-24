@@ -31,8 +31,11 @@ skills and sessions. This fork builds on [Adam Chmara's herdr-chat](https://gith
   same tool through a session-local MCP server. Native questions still
   work. An older ACP client that ignores supplied MCP servers won't expose the
   fallback. Restart an open chat's host with `/reload` to load the new tool.
-- **Steer or queue** - while the agent works, Enter steers it and ⌥Enter
-  queues a follow-up. Queued messages can be edited, moved or removed.
+- **Write at any moment** - while the agent works, Enter sends and it reads the
+  message at its next step; Claude Code and Devin read it at once, and their command
+  goes on in the background. Enter again, or **Send now**, interrupts for it, as
+  ⌘Enter (Ctrl+Enter) does from the start. ⌥Enter leaves it for after the run. Waiting
+  messages can be edited, moved or removed.
 - **Pickers** - search, pin and archive models; pick a supported thinking effort
   for each model, and reuse permission choices per agent.
 - **Drafts** - each chat keeps its composer text, skill pills and saved attachments
@@ -47,6 +50,13 @@ skills and sessions. This fork builds on [Adam Chmara's herdr-chat](https://gith
   it settles, subject to provider throttling. The bars show the latest reported
   balance, not an estimate from local tokens. Devin's ACP does not expose an
   account quota; Antigravity and omp also do not provide these windows.
+- **`/usage`** - a panel with what is left of each limit, when it resets, the
+  plan, and this session's context and tokens; a click on the composer's bars opens
+  it too. With what the agent reports: free resets and when they expire, a model's
+  own limit, credits or extra usage, tokens per day. For Claude Code, Codex, omp
+  (each login) and Pi on a ChatGPT subscription; Devin and Antigravity report no
+  account limits, so theirs shows the session. The panel only reads: it never
+  spends a free reset.
 - **Slash commands and skills** - your commands, prompt templates and
   skills, plus the built-ins (`/model`, `/compact`, `/resume`, `/fork`,
   `/tui`…). A skill becomes a pill in your message.
@@ -120,19 +130,22 @@ installers against the same Herdr home.
    You can also use ⌘I (Ctrl+Alt+Shift+P on Windows/Linux) or **New agent chat**
    in the command palette. The **Terminal** entry in **+** still opens a shell.
 2. **Talk to it.** Enter sends. `@` finds files; paste or drop an image to
-   attach it. While it works, Enter steers and ⌥Enter queues; Esc stops.
+   attach it. While it works, Enter still sends, Enter again
+   interrupts for it, and ⌥Enter leaves it for after the run; Esc stops.
 3. **Pick a model or effort.** Click the chips under the composer, or
    `/model` and `/thinking`.
 4. **Approve.** An approval card takes 1, 2 or 3: allow once, always, deny.
 5. **Go further.** `/fork` from an earlier message, `/resume` another
-   session, `/tui` for the agent's own terminal UI on the same session.
+   session, `/tui` for the agent's own terminal UI on the same session, in the
+   chat's pane (quit it, or **Continue as chat**, to come back).
 
 ## Keys
 
 | Key | Where | What |
 |---|---|---|
 | ⌘I | anywhere | The launcher (⌘J A when ⌘I is taken) |
-| Enter / ⌥Enter | composer | Send; while the agent works, steer / queue a follow-up |
+| Enter / ⌥Enter | composer | Send; while the agent works, for its next step / for after the run |
+| ⌘Enter (Ctrl+Enter) | composer | Send now: interrupt the agent for it (with nothing typed, for the message that waits) |
 | Esc, ⌃C | chat | Stop the run (Esc also closes a menu or dialog) |
 | 1–9, ↑↓, Space, Enter | an approval or question card | Answer it, with nothing typed |
 | ⇧⌘M / ⇧⌘T / ⇧⌘A | chat | Model, effort, permission-mode picker |
@@ -177,7 +190,7 @@ another URL with GitHub's release JSON. `cost: true` shows the session cost unde
 answers and in the composer (hidden by default).
 `limits: false` hides the usage limits. Pi's bundled quota bridge can be disabled
 with `"pi": { "env": { "HERDR_CHAT_PI_QUOTA": "0" } }`; it uses Pi's own Codex
-OAuth and does not store credentials in Herdr. Only limit numbers travel to the UI.
+OAuth and does not store credentials in Herdr. Only limit numbers and the plan's name travel to the UI.
 
 Pins, archives and per-model effort are local to Chat UI in
 `data/herdr-chat/model-preferences.json`. They do not read or write Pi's settings.
@@ -186,7 +199,9 @@ or send the draft to remove it. An image pasted just before a reload can only be
 restored once its attachment file exists; the text is stored on each edit.
 
 Optional layout header: set `pane.header.content.mod` to `personal-chat-pane` in
-**your own** layout for a compact chat-aware pane header.
+**your own** layout for a compact chat-aware pane header. Its **Terminal** button
+(or `/tui`) continues the session in the agent's own terminal UI, in the same pane;
+**Chat**, in the same spot, brings the chat back. Quitting the terminal UI does too.
 
 On macOS, a full install adds a removable block to the current Bash or Zsh
 startup profile. Open a new Herdr terminal after installation: a bare `pi`,

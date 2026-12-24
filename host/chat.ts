@@ -29,7 +29,7 @@ import { Renderer, diffLines, warmRender } from "./render.ts";
 import { presentTool, prettyArgs } from "./tools.ts";
 import { AgentError } from "./providers/types.ts";
 import type {
-  ProviderAdapter, AdapterHost, NormalizedEvent, EventOf, Capabilities, Ask, AskAnswer, ModelInfo, PermissionChoice, Question, AgentModel, ForkPoint, UsageLimit,
+  ProviderAdapter, AdapterHost, NormalizedEvent, EventOf, Capabilities, Ask, AskAnswer, ModelInfo, PermissionChoice, Question, AgentModel, ForkPoint, UsageLimit, AccountUsage, AccountReport,
 } from "./providers/types.ts";
 
 export type { ModelInfo, Capabilities, UsageLimit };
@@ -101,6 +101,11 @@ export type ChatState = {
   historyPending: boolean;
 };
 
+/** The tokens one model used in this session. `model`: "provider/id", "" when the agent didn't say. */
+export type TokenCount = { model: string; input: number; output: number; cacheRead: number; cacheWrite: number };
+/** `usage_report`: `note` says why there are no accounts, `error` that reading them failed. */
+export type UsageReport = { at: number; accounts: AccountUsage[]; note: string | null; error: string | null; session: { models: TokenCount[] } };
+
 const URGENT = new Set<keyof ChatState>(["phase", "dialog", "dialogsPending", "queue", "error", "editorText", "handoff", "conflict"]);
 
 /**
@@ -117,6 +122,8 @@ export type Queue = {
   steeringIds?: (string | null)[]; followUpIds?: (string | null)[];
   steeringRemovable?: boolean[]; followUpRemovable?: boolean[];
   steeringFrom?: (string | null)[]; followUpFrom?: (string | null)[];
+  /** On its way right now: the run it interrupts is stopping. */
+  now?: string;
 };
 
 export type Patch = { state: Partial<ChatState>; upsert: WireItem[]; remove: string[] };
@@ -207,6 +214,8 @@ export class Chat {
   /** Follow-ups the host holds: the next goes as a prompt when the run settles, one per run. */
   private held: Held[] = [];
   private heldSending = false;
+  /** What `send {mode: "now"}` interrupts the run for: the next prompt, once that run has settled. */
+  private now: Held | null = null;
   private retryNotice: string | null = null;
   private compactionNotice: string | null = null;
   private onceRun = new Map<string, number>(); // notice key -> the run it was shown in
@@ -796,8 +805,9 @@ export class Chat {
     const followUpEnv = [...ev.followUp, ...this.held.map((h) => h.text)].map((x) => parseHcEnvelope(x));
     const steering = steeringEnv.map((e) => e.text);
     const followUp = followUpEnv.map((e) => e.text);
+    const now = this.now ? { now: this.now.text } : {};
     if (!steering.length && !followUp.length) {
-      this.set({ queue: { steering: [], followUp: [] } });
+      this.set({ queue: { steering: [], followUp: [], ...now } });
       return;
     }
     const steeringIds = steering.map((_, i) => ev.steeringIds?.[i] ?? null);
@@ -805,7 +815,7 @@ export class Chat {
     const fromOf = (id: string | null): string | null => (id && (this.unconfirmed.get(id)?.from ?? this.held.find((h) => h.id === id)?.from)) || null;
     const q: Queue = {
       steering, followUp, steeringIds, followUpIds,
-      steeringRemovable: steeringIds.map((id) => this.removable(id)), followUpRemovable: followUpIds.map((id) => this.removable(id)),
+      steeringRemovable: steeringIds.map((id) => this.removable(id)), followUpRemovable: followUpIds.map((id) => this.removable(id)), ...now,
     };
     const steeringFrom = steeringIds.map((id, i) => fromOf(id) ?? steeringEnv[i]!.from ?? null);
     const followUpFrom = followUpIds.map((id, i) => fromOf(id) ?? followUpEnv[i]!.from ?? null);
@@ -827,13 +837,20 @@ export class Chat {
     this.publishQueue();
   }
 
-  /** The held follow-ups go back to the composer, unsent: the run was stopped or failed, or the agent went away. */
+  /** What the host holds goes back to the composer, unsent: the run was stopped or failed, or the agent went away. */
   private returnHeld(): void {
-    if (!this.held.length) return;
-    const texts = this.held.map((h) => h.text);
-    this.held = [];
+    if (!this.now && !this.held.length) return;
+    const texts = this.takeHeld();
     this.returnToComposer(texts);
     this.publishQueue();
+  }
+
+  /** Every message the host holds, taken out: the one going now, then the follow-ups. */
+  private takeHeld(): string[] {
+    const texts = [...(this.now ? [this.now] : []), ...this.held].map((h) => h.text);
+    this.now = null;
+    this.held = [];
+    return texts;
   }
 
   /** Unsent text goes back to the person's composer (`editorText`), after any not yet acknowledged. */
@@ -841,12 +858,13 @@ export class Chat {
     this.set({ editorText: [this.state.editorText, ...texts].filter(Boolean).join("\n\n") });
   }
 
-  /** Idle with follow-ups held: send the next one as a prompt. One per run; the next waits for this one's run to settle. */
+  /** Idle with messages held: send the one that goes now, else the next follow-up, as a prompt. One per run; the next waits for this one's run to settle. */
   private drainHeld(): void {
-    if (this.busy || this.heldSending || !this.held.length || !this.adapter.alive) return;
+    if (this.busy || this.heldSending || !(this.now || this.held.length) || !this.adapter.alive) return;
     // Until `send` answers (it may wait for images before the phase says working), no second one goes.
     this.heldSending = true;
-    const h = this.held.shift()!;
+    const h = this.now ?? this.held.shift()!;
+    this.now = null;
     this.publishQueue();
     let returned = false;
     const giveBack = () => {
@@ -856,7 +874,7 @@ export class Chat {
     };
     this.send({ text: h.text, images: h.images, mode: "auto", source: "queued", from: h.from }, { onRejected: giveBack })
       .catch((e) => {
-        if (!returned) this.notice("error", `Could not send the follow-up: ${errText(e)}`);
+        if (!returned) this.notice("error", `Could not send the message: ${errText(e)}`);
         giveBack();
       })
       .finally(() => {
@@ -885,7 +903,7 @@ export class Chat {
     this.compactionNotice = null;
     this.set({ phase: this.runActive ? "working" : "idle" });
     this.refreshStats();
-    if (!this.runActive && this.held.length) this.drainHeld();
+    if (!this.runActive && (this.now || this.held.length)) this.drainHeld();
     else if (!this.runActive) this.terminalState("idle");
   }
 
@@ -924,6 +942,7 @@ export class Chat {
     }
     this.set({ phase: "working" });
     this.terminalState("working");
+    if (this.now) this.interrupt(); // it was asked for while this run was still starting
   }
 
   private setCause(text: string): void {
@@ -980,9 +999,10 @@ export class Chat {
     this.git.refresh(); // a repo the run made, or a switch the watcher missed
     this.schedule();
     // Stopped (from elsewhere: our own abort took them already) or failed: the follow-ups wait in the composer.
-    if (stopped || this.lastRunError) this.returnHeld();
+    // Stopped for a message that goes now: it is next, and they wait for its run.
+    if ((stopped || this.lastRunError) && !this.now) this.returnHeld();
     // The next follow-up continues the work: no "done" in between.
-    if (this.held.length && this.adapter.alive) return this.drainHeld();
+    if ((this.now || this.held.length) && this.adapter.alive) return this.drainHeld();
     if (wasRun) this.terminalState(stopped ? "idle" : this.lastRunError ? "error" : "done", this.lastRunError ?? undefined);
   }
 
@@ -1117,6 +1137,34 @@ export class Chat {
       });
   }
 
+  /** The /usage panel: the account's usage as the agent reads it now, and this session's tokens. */
+  async usageReport(): Promise<UsageReport> {
+    let report: AccountReport = { accounts: [] };
+    let error: string | null = null;
+    if (!this.adapter.alive) report.note = `${this.adapter.name} isn't running.`;
+    else if (!this.adapter.accountUsage) report.note = `${this.adapter.name} doesn't report its account's limits to the chat.`;
+    else {
+      try {
+        report = await this.adapter.accountUsage();
+      } catch (e) {
+        error = errText(e);
+        this.opts.log(`usage report failed: ${error}`);
+      }
+    }
+    // The last windows the agent reported on its own, when it can't be asked now.
+    if (!report.accounts.length && this.state.limits?.length) report = { accounts: [{ name: this.adapter.name, plan: null, windows: this.state.limits }] };
+    this.refreshStats();
+    const models = new Map<string, TokenCount>();
+    for (const it of this.timeline.items) {
+      if (it.kind !== "assistant" || !it.usage) continue;
+      const model = it.model ?? "";
+      const m = models.get(model) ?? { model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) m[k] += it.usage[k];
+      models.set(model, m);
+    }
+    return { at: Date.now(), accounts: report.accounts, note: report.note ?? null, error, session: { models: [...models.values()] } };
+  }
+
   private refreshCommands(): void {
     if (!this.adapter.alive) return;
     this.adapter
@@ -1160,6 +1208,12 @@ export class Chat {
     const text = String(args.text ?? "");
     const imagePaths = Array.isArray(args.images) ? args.images.map(String) : [];
     if (!text.trim() && !imagePaths.length) throw new Error("Nothing to send");
+    const command = imagePaths.length ? null : parseBuiltin(text, this.state.commands.filter((c) => c.source === "builtin"));
+    // Now: the run is interrupted for it. Only the person interrupts; a compaction isn't (its summary would be lost).
+    const own = !args.from && args.source !== "external";
+    if (own && !command && this.busy && this.adapter.alive && this.state.phase !== "compacting" && (args.mode === "now" || (this.now && args.mode !== "followUp"))) {
+      return this.sendNow({ id: randomUUID(), text, images: imagePaths });
+    }
     // A follow-up while working: the host holds it (a command too: it runs after the run) and sends it when the run settles.
     // An agent that takes no steers (capabilities.steer false) gets every message sent mid-run that way.
     const holds = args.mode === "followUp" || !this.state.capabilities.steer;
@@ -1168,11 +1222,10 @@ export class Chat {
       this.publishQueue();
       return { disposition: "queued" };
     }
-    const builtin = imagePaths.length ? null : parseBuiltin(text, this.state.commands.filter((c) => c.source === "builtin"));
-    if (builtin) {
-      await this.runBuiltin(builtin.name, builtin.rest);
+    if (command) {
+      await this.runBuiltin(command.name, command.rest);
       // No run, so no settle sends the next follow-up (a compaction's end does).
-      if (builtin.name !== "compact") this.drainHeld();
+      if (command.name !== "compact") this.drainHeld();
       return { disposition: "handled" };
     }
     if (this.state.phase === "exited" || (this.state.phase === "error" && !this.adapter.alive)) {
@@ -1228,8 +1281,15 @@ export class Chat {
         }
       }
     };
-    const reply = agent.prompt({ id, text: message, ...(lead ? { lead } : {}), images, mode, busy: working }).then((d) => {
+    const reply = agent.prompt({ id, text: message, ...(lead ? { lead } : {}), images, mode, busy: working, ...(own ? { soon: true } : {}) }).then((d) => {
       if (isCommand) this.clearCommandHint();
+      if (d.disposition === "refused") {
+        undo();
+        this.held.unshift({ id, text, images: imagePaths, ...(args.from ? { from: args.from } : {}) });
+        this.publishQueue();
+        this.drainHeld(); // its run may have settled already
+        return { disposition: "queued" };
+      }
       if (d.disposition === "handled") {
         undo();
         // An extension command answered without a run: no settle will send the next follow-up.
@@ -1293,19 +1353,79 @@ export class Chat {
   async abort(): Promise<{ restored: string[] }> {
     if (!this.adapter.alive) return { restored: [] };
     // The held follow-ups first: none of them may start a run when this one settles.
-    const held = this.held.map((h) => h.text);
-    this.held = [];
+    const held = this.takeHeld();
     const restored = [...(await this.adapter.clearQueue()), ...held];
     // The queue is gone (its texts go back to the composer): none of it will be echoed.
     for (const [id, p] of this.unconfirmed) if (p.source === "queued") this.unconfirmed.delete(id);
     this.agentQueue = NO_QUEUE;
     this.publishQueue();
-    this.clearDialogs(true);
-    if (this.busy || this.expectRun > 0) {
-      this.runAborted = true;
-      this.adapter.abort();
-    }
+    if (this.busy || this.expectRun > 0) this.interrupt();
+    else this.clearDialogs(true);
     return { restored };
+  }
+
+  /** Stops the run; `settle` follows. */
+  private interrupt(): void {
+    this.clearDialogs(true);
+    this.runAborted = true;
+    this.adapter.abort();
+  }
+
+  /**
+   * A message that can't wait for the agent's next step: the run is interrupted, and once it has settled this is the
+   * next prompt, with the steers the agent hadn't read yet before it. The follow-ups stay held, for after its run.
+   * `m` null: those steers alone (`queue_now` on one of them).
+   */
+  private async sendNow(m: Held | null): Promise<{ disposition: string }> {
+    if (this.now) {
+      if (m) this.joinNow([this.now, m]);
+      return { disposition: "queued" };
+    }
+    this.now = m;
+    const run = this.runSeq;
+    const steers = await this.takeSteers();
+    if (!m && !steers.length) throw new Error(`Too late: ${this.agent} already took that message.`);
+    // The run settled meanwhile and `m` went as the next prompt, or Esc gave it back: the steers follow it.
+    if ((m && !this.now) || (!m && this.runAborted && this.runSeq === run)) {
+      if (this.runAborted) this.returnToComposer(steers.map((s) => s.text));
+      else for (const s of steers) await this.send({ text: s.text, images: s.images }, { onRejected: () => this.returnToComposer([s.text]) });
+      return { disposition: "queued" };
+    }
+    this.joinNow([...steers, ...(this.now ? [this.now] : [])]);
+    if (this.runActive) this.interrupt();
+    else this.drainHeld(); // settled meanwhile; a run still starting is interrupted when it has (onRunStart)
+    return { disposition: "queued" };
+  }
+
+  /** Messages that go now go as one, oldest first. A `/command` works only at a message's start: with one among them, the newest goes and the others follow it. */
+  private joinNow(all: Held[]): void {
+    const last = all[all.length - 1]!;
+    if (all.length > 1 && all.some((h) => /^\s*\//.test(h.text))) {
+      this.now = last;
+      this.held.unshift(...all.slice(0, -1));
+    } else this.now = { id: last.id, text: all.map((h) => h.text).filter((t) => t.trim()).join("\n\n"), images: all.flatMap((h) => h.images) };
+    this.publishQueue();
+  }
+
+  /** The person's steers the agent hasn't read, taken out of its queue. Others' (a subagent's report, one the agent queued itself) are held for after the next run. */
+  private async takeSteers(): Promise<Held[]> {
+    const q = this.agentQueue;
+    const ids = [...q.steering.map((_, i) => q.steeringIds?.[i] ?? null), ...q.followUp.map((_, i) => q.followUpIds?.[i] ?? null)];
+    const texts = [...q.steering, ...q.followUp];
+    const cleared = await this.adapter.clearQueue();
+    const mine: Held[] = [];
+    const others: Held[] = [];
+    ids.forEach((id, i) => {
+      const sent = id ? this.unconfirmed.get(id) : undefined;
+      if (id && sent) {
+        this.unconfirmed.delete(id); // not echoed: the agent never took it
+        (sent.from ? others : mine).push({ id, text: sent.text, images: sent.images, ...(sent.from ? { from: sent.from } : {}) });
+      } else if (!id && cleared.includes(texts[i]!)) others.push({ id: randomUUID(), text: texts[i]!, images: [] });
+    });
+    this.agentQueue = NO_QUEUE;
+    this.held.unshift(...others);
+    this.publishQueue();
+    return mine;
   }
 
   // ---------------------------------------------------------------- the queue's rows
@@ -1356,6 +1476,17 @@ export class Chat {
     const onRejected = () => this.returnToComposer([m.text]);
     if (to === "steer") await this.send({ ...args, mode: "steer" }, { onRejected });
     else await this.send({ ...args, mode: "followUp" }, { onRejected }); // held while working; sent now if the run just ended
+    return {};
+  }
+
+  /** queue_now: the row's Send now. The run is interrupted for it (and for the steers the agent hasn't read). */
+  async queueNow(id: string): Promise<Record<string, never>> {
+    if (this.agentQueue.steeringIds?.includes(id)) {
+      await this.sendNow(null);
+      return {};
+    }
+    const m = await this.takeQueued(id);
+    await this.send({ text: m.text, images: m.images, mode: "now", ...(m.from ? { from: m.from } : {}) }, { onRejected: () => this.returnToComposer([m.text]) });
     return {};
   }
 
@@ -1770,10 +1901,14 @@ export class Chat {
         return this.queueEdit(String(a.message ?? ""));
       case "queue_move":
         return this.queueMove(String(a.message ?? ""), String(a.to ?? ""));
+      case "queue_now":
+        return this.queueNow(String(a.message ?? ""));
       case "dialog_answer":
         return this.dialogAnswer(a);
       case "ack_editor_text":
         return this.ackEditorText();
+      case "usage_report":
+        return this.usageReport();
       case "models":
         return this.models();
       case "set_model": {

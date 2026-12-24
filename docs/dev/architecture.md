@@ -45,8 +45,8 @@ Herdr tab
 |---|---|
 | `chat` | The chat itself. Only draws and sends ops; slow work goes through the host. Its keys: [`herdr-app/mods/chat/KEYS.md`](../../herdr-app/mods/chat/KEYS.md) |
 | `new-chat` | The launcher (⌘I) and the `new-chat.*` commands. An empty block of it floats in the layout, so those commands reach it. It also asks about updates: a new release, and restarting chats whose host is older than the install (protocol.md v3.5) |
-| `chat-agents` | An install-time copy of Herdr's agents list (the `agents` mod, before Herdr 0.1.19): a click on a chat sub-agent opens its chat, and a chat's agent shows as focused while the chat has the keyboard |
-| `chat-side` | The same two changes on an install-time copy of the agents part of Herdr's `sheet-side` sidebar (Herdr 0.1.19+). Only the sidebar's agents block shows it; its other parts stay `sheet-side` |
+| `chat-agents` | An install-time copy of Herdr's agents list (the `agents` mod, before Herdr 0.1.19): a click on a chat sub-agent opens its chat, and a chat's agent shows as focused while the chat has the keyboard. While a chat's session is open in its terminal UI, only that one is listed |
+| `chat-side` | The same changes on an install-time copy of the agents part of Herdr's `sheet-side` sidebar (Herdr 0.1.19+). Only the sidebar's agents block shows it; its other parts stay `sheet-side` |
 | `chat-menu` | An install-time copy of Herdr's right-click menu: Open as chat, Continue as chat |
 
 A mod can't import another, and Herdr restores its shipped mods on every
@@ -73,6 +73,22 @@ Closing the chat's pane closes the tab: the host watches the layout document
 on herdr-core's event stream and, once its chat's pane is gone, closes its
 own pane and exits ([`host/panewatch.ts`](../../host/panewatch.ts)).
 Quitting the app doesn't change the document, so the host keeps running.
+
+## The terminal UI in the chat's pane
+
+`/tui` (the pane header's **Terminal**) runs the agent's own TUI on the session
+in a terminal labeled `herdr-chat.tui=<chat>`, and `bin/terminal-pane.mjs`
+switches the pane to it in one write of the layout document. The chat becomes a
+hidden leaf beside it, in a container that takes the pane's place and size, so
+Herdr removing the pane of a TUI that ended leaves the rest of the tab alone.
+The host keeps running: it owns the hand-off (protocol.md "Hand-off watch").
+
+Herdr unmounts a hidden view, so the way back is `new-chat`'s always-on block
+(`TuiPanes`, `showChatAgain`): the header's **Chat**, Continue as chat on that
+terminal, or the TUI's end show the chat again. After an app or core restart it
+looks once for chats whose TUI is gone. In a layout without that block, or when
+the document can't be switched, the TUI opens in a dialog, as `/login` and the
+other short utilities always do.
 
 ## Sub-agent chats
 

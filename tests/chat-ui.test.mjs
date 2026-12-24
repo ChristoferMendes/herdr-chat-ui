@@ -13,7 +13,7 @@ import { deploy } from "../install/deploy.ts";
 import { bindExit } from "../install/keys.ts";
 import { patchLayout, restoreLayout } from "../install/layout.ts";
 import { chatNewMenu, chatTabs } from "../install/mods.ts";
-import { switchPane } from "../bin/terminal-pane.mjs";
+import { showChat, shelved, switchPane, tuiRuns } from "../bin/terminal-pane.mjs";
 import { shellCommand } from "../bin/shell-chat.mjs";
 import { configure, editProfile, startupFiles } from "../install/shell-profile.ts";
 import { returnShellTarget } from "../herdr-app/mods/chat/shell-target.js";
@@ -223,4 +223,48 @@ test("in-place shell handoff keeps the pane and Windows cwd, and returns to the 
   assert.deepEqual(pane.content, { terminal: "t1" });
   assert.deepEqual(pane.size, { weight: 2 });
   assert.equal(tab.root.children.length, 1);
+});
+
+test("a chat's pane becomes the agent's terminal UI and the chat again, in the same place", () => {
+  const chat = { mod: "chat", props: { chat: "c-1", provider: "claude", shellReturn: { terminal: "t1", shelf: "p9" } } };
+  const make = () => ({ spaces: [{ id: "space", tabs: [{ id: "tab", root: { id: "root", type: "row", children: [
+    { id: "p1", type: "block", size: { weight: 3 }, content: structuredClone(chat) },
+    { id: "p2", type: "block", size: { weight: 1 }, content: { terminal: "t2" } },
+    { id: "host", type: "block", hidden: true, content: { terminal: "t3" } },
+  ] } }] }] });
+  const open = (doc) => switchPane(doc, { action: "tui", tab: "tab", pane: "p1", chat: "c-1", terminal: "t7", argv: ["claude"] });
+  const visible = (n) => n.hidden ? [] : n.children ? n.children.flatMap(visible) : [[n.id, n.content.terminal ?? n.content.mod]];
+
+  const doc = make(), root = doc.spaces[0].tabs[0].root;
+  open(doc);
+  assert.deepEqual(visible(root), [["p1", "t7"], ["p2", "t2"]], "the terminal UI has the chat's pane");
+  assert.deepEqual(root.children[0].size, { weight: 3 });
+  assert.deepEqual(shelved(doc).map(({ chat, terminal, argv }) => [chat, terminal, argv]), [["c-1", "t7", ["claude"]]]);
+  assert.deepEqual(showChat(doc, shelved(doc)[0]), { chat: "c-1", terminal: "t7", tab: "tab", pane: "p1" });
+  assert.deepEqual(doc, make(), "back exactly as it was");
+
+  // The terminal UI ended by itself: Herdr has removed its pane.
+  const ended = make(), box = () => ended.spaces[0].tabs[0].root.children[0];
+  open(ended);
+  box().children = box().children.filter((n) => n.hidden);
+  showChat(ended, shelved(ended)[0]);
+  assert.deepEqual(ended, make());
+
+  // The person split the terminal UI's pane meanwhile: the new pane stays.
+  const split = make();
+  open(split);
+  split.spaces[0].tabs[0].root.children[0].children.push({ id: "p5", type: "block", content: { terminal: "t8" } });
+  showChat(split, shelved(split)[0]);
+  assert.deepEqual(visible(split.spaces[0].tabs[0].root), [["p1", "chat"], ["p5", "t8"], ["p2", "t2"]]);
+
+  assert.throws(() => switchPane(make(), { action: "tui", tab: "tab", pane: "p2", chat: "c-1", terminal: "t7" }), /no longer shows the chat/);
+});
+
+test("a shell restored at the terminal UI's address after a core restart isn't the terminal UI", () => {
+  const argv = ["claude", "--resume", "id"];
+  assert.equal(tuiRuns({ state: "live", argv }, argv), true);
+  assert.equal(tuiRuns({ state: "live", argv: ["/bin/zsh", "-l"] }, argv), false);
+  assert.equal(tuiRuns({ state: "live", argv: ["bash", "my-claude"] }, ["bash", "my-claude"]), true, "the person's own `tui` program can be a script");
+  assert.equal(tuiRuns({ state: "finished", argv }, argv), false);
+  assert.equal(tuiRuns(undefined, argv), false);
 });

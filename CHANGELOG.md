@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.10.0)
+
+- Write to the agent at any moment while it works. Enter sends for its next step; Claude Code and Devin read it at once and leave their running command in the background, and omp takes messages mid-run. Enter again, **Send now** or Ctrl+Enter (⌘Enter on macOS) interrupts the agent for the message, on every agent; follow-ups stay queued.
+- The lane above the composer says what a waiting message waits for, and delivered messages no longer read "queued".
+- `/usage` opens a panel with the account's limits, when they reset, free resets, credits and the session's tokens, for each agent that reports them. The footer's limits open it too.
+- **Terminal** in the pane header continues the same session in the agent's terminal UI in the same pane, without a dialog, and **Chat** brings the chat back.
+
 ## [0.9.5](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.9.5)
 
 - Fix Pi startup when another extension already registers `ask_question`. Chat UI uses a separate name on collision and keeps the terminal-only `@henryqw/pi-ask-question` inactive only in chat RPC sessions.

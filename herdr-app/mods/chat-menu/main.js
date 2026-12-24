@@ -38,6 +38,8 @@ const agentOf = (t) => [t?.program?.key, t?.app, t?.status?.app, t?.report?.app,
 export function cantContinue(t) {
   if (!t || t.state !== "live") return { why: "not live" };
   if (t.labels?.["herdr-chat.chat"]) return { why: "already a chat" };
+  // A chat's own terminal UI: its chat is behind it, whichever agent it is.
+  if (t.labels?.["herdr-chat.tui"]) return ["working", "blocked"].includes(word(t.status)) ? { why: "Wait for the run to end, then Continue as chat.", note: "Wait for the run to end" } : null;
   if (!agentOf(t)) return { why: "not an agent's TUI" };
   // Antigravity's conversation is the file its TUI has open, which Windows doesn't list (host/providers/agy/tui.ts).
   if (agentOf(t) === "agy" && WIN) return { why: "Antigravity can't continue as a chat on Windows: use /resume in a new Antigravity chat.", note: "Not on Windows" };

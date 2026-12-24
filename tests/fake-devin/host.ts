@@ -26,13 +26,14 @@ export class DevinHost extends Host {
   }
 }
 
-export async function devinHost(o: { name: string; session?: string; ignoreEof?: boolean; seed?: string; noConfigOption?: boolean }): Promise<DevinHost> {
+export async function devinHost(o: { name: string; session?: string; ignoreEof?: boolean; seed?: string; noConfigOption?: boolean; noMidTurn?: boolean }): Promise<DevinHost> {
   const h = new DevinHost({ name: o.name, provider: "devin", agent: FAKE_DEVIN, ...(o.session ? { session: o.session } : {}) });
   h.opts.env = {
     HOME: h.home, XDG_DATA_HOME: "", APPDATA: "",
     FAKE_DEVIN_LOG: h.devinLog, FAKE_DEVIN_PID_FILE: h.devinPidFile,
     ...(o.ignoreEof ? { FAKE_DEVIN_IGNORE_EOF: "1" } : {}),
     ...(o.seed ? { FAKE_DEVIN_SEED: o.seed } : {}),
+    ...(o.noMidTurn ? { FAKE_DEVIN_NO_MIDTURN: "1" } : {}),
     ...(o.noConfigOption ? { FAKE_DEVIN_NO_CONFIG_OPTION: "1" } : {}),
   };
   await h.start();

@@ -58,6 +58,7 @@ Text can use these placeholders: `{prompt}`, `{steers}` (the steers folded in so
   - `"withdrawAfterMs"`: the CLI withdraws the ask with `control_cancel_request`.
   - `"task": { "lines": [...], "everyMs" }`: a long Bash.
     - It emits `task_started`, then answers `get_task_output` with the output so far, then `task_notification`.
+    - The `background_tasks` request moves it to the background: the call ends at once, and `task_notification` comes when the lines are done.
   - `"durationMs"`: the tool takes this long.
 - `{ "subagent": { "description", "type", "prompt", "steps": [{ "tool" … } | { "text" } | { "sleep": ms }], "report", "background" } }`: an `Agent` call with nested records (`parent_tool_use_id`), a subagent transcript, and a report.
   - Live, a nested tool result carries no `tool_use_result`, as the real CLI's don't. The transcript has `toolUseResult`.

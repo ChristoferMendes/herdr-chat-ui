@@ -574,6 +574,10 @@ async function handle(msg) {
       return { data: [{ name: "Plan", mode: "plan", model: null, reasoning_effort: "medium" }, { name: "Default", mode: "default", model: null, reasoning_effort: null }] };
     case "account/read":
       return { account: { type: "chatgpt", email: "<email>", planType: "plus" }, requiresOpenaiAuth: true };
+    case "account/rateLimits/read": // the scenario's `rateLimits`: the whole answer
+      return scenario.rateLimits ?? err(-32600, "codex account authentication required to read rate limits");
+    case "account/usage/read":
+      return scenario.accountUsage ?? err(-32600, "codex account authentication required to read token usage");
     case "skills/list":
       return { data: [{ cwd: CWD, skills: SKILLS, errors: [] }] };
     case "thread/start": {

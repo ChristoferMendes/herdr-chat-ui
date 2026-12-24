@@ -9,6 +9,7 @@ import { QUESTION_ENV, QUESTION_SERVER } from "../../question-bridge.ts";
 import { num, str, type ToolMap } from "../../tools.ts";
 import { AgentError } from "../types.ts";
 import type {
+  AccountReport,
   AdapterHost,
   AdapterOptions,
   AgentCommand,
@@ -66,6 +67,14 @@ export type AcpProfile = {
   toolMeta?: ToolMeta;
   /** A rewrite of its reply text as it streams (its own markup shown as Markdown), one per turn. */
   replyText?(): TextFilter;
+  /** The account's usage for /usage, for an agent whose CLI reports it (ACP itself has no such report). */
+  accountUsage?(command: string, cwd: string): Promise<AccountReport>;
+  /**
+   * How it takes a message while it works, from its `initialize` answer: `prompt`, a second session/prompt beside the
+   * running one (every prompt's reply comes, and the run ends with the last); `steering`, the `_session/steering`
+   * extension method. Null (or absent): it can't, and the host holds the message until the run ends.
+   */
+  midRun?(init: Rec): "prompt" | "steering" | null;
   /** A session/load error that means another process has the session open (the chat shows the conflict). */
   sessionBusy?: RegExp;
 };
@@ -115,6 +124,9 @@ export class AcpAdapter implements ProviderAdapter {
   private cost: number | null = null;
 
   private activePrompt = false;
+  /** The run's prompts not answered yet: more than one when the agent takes them mid-run. */
+  private openPrompts = 0;
+  private midRun: "prompt" | "steering" | null = null;
   /** Bumped by every reset: a session/prompt reply from before it is ignored. */
   private promptGen = 0;
   private aborting = false;
@@ -137,7 +149,8 @@ export class AcpAdapter implements ProviderAdapter {
     this.tools = profile.tools;
     this.availableModes = profile.permissionModes;
     this.mapper = new AcpMapper({ toolMeta: profile.toolMeta, replyText: profile.replyText });
-    // No steers: ACP runs one prompt per session at a time, so the host holds what is sent mid-run until it settles.
+    // No steers until the agent says how it takes them (AcpProfile.midRun): ACP itself runs one prompt per session
+    // at a time, so the host holds what is sent mid-run until it settles.
     this.capabilities = {
       steer: false,
       followUp: true,
@@ -289,6 +302,7 @@ export class AcpAdapter implements ProviderAdapter {
 
   private resetRunState(): void {
     this.activePrompt = false;
+    this.openPrompts = 0;
     this.promptGen++;
     this.aborting = false;
     this.asks.clear();
@@ -370,6 +384,9 @@ export class AcpAdapter implements ProviderAdapter {
     this.emit({ type: "version", version });
     // ACP's promptCapabilities: images only where the agent takes them.
     if (init?.agentCapabilities?.promptCapabilities?.image === false) this.emit({ type: "capabilities", capabilities: { images: false } });
+
+    this.midRun = this.profile.midRun?.(init) ?? null;
+    this.emit({ type: "capabilities", capabilities: { steer: this.midRun !== null } });
 
     if (session) {
       const hasHistory = await this.openExistingSession(p, session);
@@ -606,13 +623,36 @@ export class AcpAdapter implements ProviderAdapter {
     const sessionId = this.requireSession();
     const blocks = this.promptBlocks(p);
     if (!blocks.length) throw new AgentError("Nothing to send");
-    // One prompt at a time: capabilities.steer is false, so the host holds what is sent mid-run.
-    if (this.activePrompt) throw new AgentError(`${this.name} is still working: send it after this run, or press Esc to stop.`);
+    if (this.activePrompt) return { disposition: await this.promptMidRun(proc, sessionId, p, blocks) };
 
     this.activePrompt = true;
     this.aborting = false;
-    this.mapper.reset();
-    const gen = this.promptGen;
+    this.mapper.reset(true);
+    this.echo(p);
+    this.emit({ type: "run_started" });
+    // The conversation exists from its first turn on: now it can be resumed and locked.
+    this.showFile();
+    this.sendPrompt(proc, sessionId, blocks);
+    return { disposition: "started" };
+  }
+
+  /** A message while a run is on, by the agent's own way (`midRun`). It has it at once: no lane, no way back. */
+  private async promptMidRun(proc: AcpProcess, sessionId: string, p: Prompt, blocks: Rec[]): Promise<Disposition> {
+    if (!this.midRun || this.aborting) return "refused";
+    if (this.midRun === "steering") {
+      const res = await proc.request("_session/steering", { sessionId, prompt: blocks }, 30_000);
+      if (res?.outcome === "failed") throw new AgentError(str(res.reason) ?? `${this.name} didn't take the message.`);
+      if (res?.outcome !== "injected") return "refused"; // no run to join any more: it goes as the next prompt
+      if (this.sessionId !== sessionId) return "queued";
+    }
+    // What it says from here on is below the message, not in the reply above it.
+    this.emitAll(this.mapper.finishTurn({ stopReason: "stop", model: this.modelRef() }));
+    this.echo(p);
+    if (this.midRun === "prompt") this.sendPrompt(proc, sessionId, blocks);
+    return "queued";
+  }
+
+  private echo(p: Prompt): void {
     this.emit({
       type: "user_message",
       text: p.lead ? p.lead.rest : p.text,
@@ -621,9 +661,11 @@ export class AcpAdapter implements ProviderAdapter {
       ...(p.lead?.skills.length ? { skills: p.lead.skills } : {}),
       clientId: p.id,
     });
-    this.emit({ type: "run_started" });
-    // The conversation exists from its first turn on: now it can be resumed and locked.
-    this.showFile();
+  }
+
+  private sendPrompt(proc: AcpProcess, sessionId: string, blocks: Rec[]): void {
+    const gen = this.promptGen;
+    this.openPrompts++;
     proc.request("session/prompt", { sessionId, prompt: blocks }, 0).then(
       (res) => this.settle(proc, gen, { stopReason: mapStopReason(res?.stopReason), usage: mapUsage(res?.usage) }),
       (err) => {
@@ -631,13 +673,21 @@ export class AcpAdapter implements ProviderAdapter {
         this.settle(proc, gen, { stopReason: "error", error: errText(err) });
       },
     );
-    return { disposition: "started" };
   }
 
-  /** The run's prompt answered (or failed): its turn ends and it settles. An abort wins over what the agent said. */
+  /**
+   * One of the run's prompts answered (or failed): with the last one its turn ends and it settles. A stop settles it
+   * at the first answer, and wins over what the agent said.
+   */
   private settle(proc: AcpProcess, gen: number, end: { stopReason: StopReason; usage?: Usage; error?: string }): void {
     if (this.proc !== proc || gen !== this.promptGen) return;
     const aborted = this.aborting;
+    if (--this.openPrompts > 0 && !aborted) {
+      if (end.error) this.emit({ type: "notice", level: "error", source: "host", text: `${this.name} rejected a message: ${end.error}` });
+      return;
+    }
+    this.promptGen++;
+    this.openPrompts = 0;
     this.activePrompt = false;
     this.aborting = false;
     const stopReason: StopReason = aborted ? "aborted" : end.stopReason;
@@ -651,7 +701,7 @@ export class AcpAdapter implements ProviderAdapter {
     this.emit({ type: "run_settled", aborted });
   }
 
-  /** Nothing to drop: the host holds every message sent mid-run (capabilities.steer is false). */
+  /** Nothing to drop: a message sent mid-run is with the agent already, or the host holds it. */
   async clearQueue(): Promise<string[]> {
     return [];
   }
@@ -723,6 +773,11 @@ export class AcpAdapter implements ProviderAdapter {
 
   async commands(): Promise<AgentCommand[]> {
     return this.availableCommands;
+  }
+
+  async accountUsage(): Promise<AccountReport> {
+    return await this.profile.accountUsage?.(this.opts.command, this.opts.cwd)
+      ?? { accounts: [], note: `${this.name} doesn't report its account's limits to the chat.` };
   }
 
   async usage(): Promise<UsageInfo> {

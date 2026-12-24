@@ -112,7 +112,6 @@ function user(it, c) {
   const text = it.text;
   const tags = [];
   if (it.source === "external") tags.push(div().child("from outside"));
-  else if (it.source === "queued") tags.push(div().child("queued"));
   if (it.images) tags.push(h_flex().gap(4).items_center().child(icon("image", 11)).child(plural(it.images, "image")));
   // The actions sit left of the bubble, on its last line: no extra height.
   const b = SPACE.bubble;

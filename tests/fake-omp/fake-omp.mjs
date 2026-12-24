@@ -7,12 +7,21 @@
 // - `usage_update` at a turn's end with the session's spend, `cost: {amount, currency}`;
 // - its session a JSONL file, <agent dir>/sessions/<folder>/<time>_<id>.jsonl, written at session/new (omp's
 //   ensureOnDisk there keeps it resumable).
-// Prompts: "ECHO: x" answers "ok: x"; anything else streams a thought, a bash tool card and "Hello from omp".
+// Prompts: "ECHO: x" answers "ok: x"; "WORK" runs a command until a steer (`_session/steering`, read when the command
+// ends, 300 ms later) or a cancel; anything else streams a thought, a bash tool card and "Hello from omp".
 // It speaks ACP whatever its arguments (as fake-agy): a stand-in `omp` may pass `acp` on or not.
 import readline from "node:readline";
 import { mkdirSync, appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+
+// `omp usage --json --redact`: a CLI command of its own, not ACP. FAKE_OMP_USAGE is its answer; none: it fails.
+if (process.argv[2] === "usage") {
+  const flags = process.argv.slice(3);
+  if (!process.env.FAKE_OMP_USAGE || !flags.includes("--json") || !flags.includes("--redact")) process.exit(1);
+  process.stdout.write(process.env.FAKE_OMP_USAGE);
+  process.exit(0);
+}
 
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 const update = (sessionId, u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } });
@@ -36,6 +45,7 @@ let thinking = "medium";
 let mode = "default";
 let session = null; // {id, cwd, file|null, cost}
 let seq = 0;
+let work = null; // the WORK prompt running: {steers, cancelled}
 
 function configOptions() {
   return [
@@ -139,12 +149,34 @@ rl.on("line", (line) => {
       update(p.sessionId, { sessionUpdate: "current_mode_update", currentModeId: mode });
       return reply(msg.id, {});
     case "session/cancel":
+      if (work) work.cancelled = true;
       return;
+    case "_session/steering": {
+      if (!work || work.cancelled) return reply(msg.id, { outcome: "promptRequired", queue: "steering" });
+      work.steers.push((p.prompt ?? []).find((b) => b.type === "text")?.text ?? "");
+      return reply(msg.id, { outcome: "injected", queue: "steering" });
+    }
     case "session/prompt": {
       const id = p.sessionId;
       const text = (p.prompt ?? []).find((b) => b.type === "text")?.text ?? "";
       writeEntry({ role: "user", text });
       let answer;
+      if (text.startsWith("WORK")) {
+        const w = (work = { steers: [], cancelled: false });
+        update(id, { sessionUpdate: "tool_call", toolCallId: "work_1", name: "bash", title: "make", kind: "execute", status: "in_progress", rawInput: { command: "make" } });
+        const t = setInterval(() => {
+          if (!w.steers.length && !w.cancelled) return;
+          clearInterval(t);
+          setTimeout(() => {
+            work = null;
+            update(id, { sessionUpdate: "tool_call_update", toolCallId: "work_1", status: w.cancelled ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text: "made\n" } }] });
+            if (!w.cancelled) update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Read: ${w.steers.join(", ")}` } });
+            endOfTurn(id);
+            reply(msg.id, { stopReason: w.cancelled ? "cancelled" : "end_turn" });
+          }, 300);
+        }, 20);
+        return;
+      }
       if (text.startsWith("ECHO:")) {
         answer = `ok: ${text.slice(5).trim()}`;
       } else {

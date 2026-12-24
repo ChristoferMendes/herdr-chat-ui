@@ -17,6 +17,8 @@ import { typedText } from "../../skill.ts";
 import { rolloutPlans } from "./rollout.ts";
 import type { RolloutPlan } from "./rollout.ts";
 import type { TokenUsage } from "./map.ts";
+import { codexAccount } from "./usage.ts";
+import { windowLabel } from "../usage.ts";
 import { stripAnsi } from "../../ansi.ts";
 import { AgentError } from "../types.ts";
 import { CODEX_TOOLS } from "./tools.ts";
@@ -25,7 +27,7 @@ import { agentEnv } from "../env.ts";
 import type { McpFailure } from "../mcp.ts";
 import type {
   ProviderAdapter, AdapterHost, AdapterOptions, Capabilities, StartInfo, NormalizedEvent, AskAnswer, ImageBlock, Ask,
-  ModelInfo, AgentCommand, AgentModel, SessionInfo, SessionScope, SessionSource, UsageInfo, UsageLimit, Prompt, Disposition, SkillLead, PermissionMode, PermissionChoice, Question, ForkPoint,
+  ModelInfo, AgentCommand, AgentModel, SessionInfo, SessionScope, SessionSource, UsageInfo, UsageLimit, AccountReport, Prompt, Disposition, SkillLead, PermissionMode, PermissionChoice, Question, ForkPoint,
 } from "../types.ts";
 
 type Rec = Record<string, any>;
@@ -79,13 +81,6 @@ function num(v: unknown): number | undefined {
 }
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
-}
-
-/** A rate-limit window's length as the chat shows it: "5h", "week", "3d". */
-function windowLabel(mins: number | undefined, id: string): string {
-  if (!mins || mins <= 0) return id;
-  if (mins < 24 * 60) return `${Math.round(mins / 60)}h`;
-  return mins === 7 * 24 * 60 ? "week" : `${Math.round(mins / (24 * 60))}d`;
 }
 
 /**
@@ -1276,6 +1271,19 @@ export class CodexAdapter implements ProviderAdapter {
     }
     for (const p of readPrompts()) if (!out.some((c) => c.name === p.name)) out.push({ name: p.name, description: p.description, source: "prompt" });
     return out;
+  }
+
+  async accountUsage(): Promise<AccountReport> {
+    const proc = this.require();
+    const revision = this.quotaRevision;
+    const [limits, tokens] = await Promise.all([
+      proc.request("account/rateLimits/read", {}, 12_000),
+      proc.request("account/usage/read", {}, 12_000).catch(() => null), // not in older CLIs
+    ]);
+    const own = limits?.rateLimits ? codexLimits(limits.rateLimits) : null;
+    if (own && this.proc === proc && revision === this.quotaRevision) this.emit({ type: "limits", limits: own }); // the footer agrees with the panel
+    const account = codexAccount(limits, tokens);
+    return account ? { accounts: [account] } : { accounts: [], note: "This Codex login has no subscription limits." };
   }
 
   async usage(): Promise<UsageInfo> {

@@ -16,7 +16,8 @@ type Rec = Record<string, any>;
 export type TextFilter = { push(text: string): string; flush(): string };
 
 /** What an agent adds to ACP's tool calls its own way (its `_meta`): its name for the tool, a call the person declined. */
-export type ToolMeta = (u: Rec) => { name?: string; declined?: boolean };
+/** `background`: the call goes on in the background, and the agent no longer waits for it. */
+export type ToolMeta = (u: Rec) => { name?: string; declined?: boolean; background?: boolean };
 
 export type MapperOptions = { toolMeta?: ToolMeta; replyText?: () => TextFilter };
 
@@ -126,7 +127,7 @@ export class AcpMapper {
   private nextIndex = 0;
   private openBlock: { index: number; kind: "text" | "thinking" } | null = null;
   private blocks: (AssistantBlock | null)[] = [];
-  private toolsSeen = new Map<string, { name: string; args: unknown; ended: boolean }>();
+  private toolsSeen = new Map<string, { name: string; args: unknown; ended: boolean; background?: boolean }>();
   private pendingUser: { text: string; images: ImageBlock[] } | null = null;
   private turnStartAt: number | null = null;
 
@@ -141,13 +142,14 @@ export class AcpMapper {
     this.text = opts.replyText?.() ?? null;
   }
 
-  reset(): void {
+  /** `nextTurn`: the same session goes on, so a call still in the background keeps its card for its result. */
+  reset(nextTurn = false): void {
     this.text = this.opts.replyText?.() ?? null;
     this.inAssistant = false;
     this.nextIndex = 0;
     this.openBlock = null;
     this.blocks = [];
-    this.toolsSeen.clear();
+    for (const [id, t] of this.toolsSeen) if (!nextTurn || !t.background) this.toolsSeen.delete(id);
     this.pendingUser = null;
     this.turnStartAt = null;
   }
@@ -318,10 +320,15 @@ export class AcpMapper {
         const { output, images } = extractToolOutput(u);
         if (status === "completed" || status === "failed" || status === "cancelled") {
           const entry = this.toolsSeen.get(callId)!;
-          if (entry.ended) break;
+          if (entry.ended && !entry.background) break;
           entry.ended = true;
+          entry.background = false;
           out.push(toolEnded(u, status, callId, name, args, { output, images }, !!meta.declined));
-        } else if (output) {
+        } else if (meta.background && !this.toolsSeen.get(callId)!.ended) {
+          // Its card ends here, as the agent goes on without it; its result comes later, even after the turn.
+          Object.assign(this.toolsSeen.get(callId)!, { ended: true, background: true });
+          out.push({ type: "tool_ended", callId, name, args, isError: false, output: [output.trimEnd(), "Moved to the background."].filter(Boolean).join("\n") });
+        } else if (output && !this.toolsSeen.get(callId)!.ended) {
           out.push({ type: "tool_progress", callId, name, args, output });
         }
         break;

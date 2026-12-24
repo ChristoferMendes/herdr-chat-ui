@@ -1,4 +1,5 @@
 {
+  "sendNow": "ctrl-enter",
   "model": "ctrl-shift-m",
   "effort": "ctrl-shift-i",
   "mode": "ctrl-shift-a",

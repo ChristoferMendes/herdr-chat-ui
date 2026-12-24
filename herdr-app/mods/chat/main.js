@@ -21,16 +21,16 @@
 //   dialog:submit|cancel|choice:<id>|reason:<text>|other:<q>:<text>,
 //   picker:<n>, picker:scope:<n> (its scope tabs: /resume's folder/all, /model's accounts), copy:<itemId>, edit:<itemId>, open:<itemId>, enlarge:<itemId>:<k> (the viewer: viewer.js, its own viewer:… commands),
 //   enlarge:chip:<i>, chip-x:<i> (a composer image chip's thumbnail and ✕),
-//   widget:<key>, status:hide|show:<key>, queue:edit|move|remove:<message id> (a queued row),
+//   widget:<key>, status:hide|show:<key>, queue:now|edit|move|remove:<message id> (a queued row),
 //   status:toggle-hidden, statuses (the +N popover), plan (opens or closes the plan strip's steps),
 //   handoff:return|show|close|cancel (the hand-off banner), conflict:go|take
 
 import { View, div } from "gpui-kit";
 import { fps_monitor } from "gpui-fps";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, exec, readTextFile, focused, hc, home, nextCommand, notify, openOverlay, panes, props, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow } from "herdr";
+import { agents, appHome, checking, closeOverlay, readTextFile, focused, hc, home, nextCommand, notify, openOverlay, panes, props, run, settings, setShared, shared, spaces, terminals, theme, updates, window as appWindow } from "herdr";
 import { modPanes, readDoc } from "./place.js";
-import { getDoc, hideHost, locate } from "./hostpane.js";
+import { canShelve, getDoc, hideHost, locate, swapPane } from "./hostpane.js";
 import { SHORTCUTS, actionName, chordOf, errors as keyErrors, keyHint, loadShortcuts, shortcuts, withKey } from "./shortcuts.js";
 import { keepKeys } from "./keymap.js";
 import { Connection, NotTaken, readConfig, readRegistry, registeredHost, runsHost } from "./connection.js";
@@ -39,12 +39,13 @@ import { Timeline } from "./timeline.js";
 import { lineOf, planProgress, row, samePlan, toolOutput } from "./cards.js";
 import { buildRows, cardLive, defaultOpen, groupCards } from "./rows.js";
 import { space } from "./space.js";
-import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLabels, widgetTray } from "./chrome.js";
+import { branchChip, emptyState, footerControls, planStrip, queueChips, queueLabels, waitingId, widgetTray } from "./chrome.js";
 import { openFile } from "./files.js";
 import { linkTarget } from "./links.js";
 import { Composer } from "./composer.js";
 import { DraftJournal } from "./drafts.js";
 import { returnShellTarget, visibleLeaves } from "./shell-target.js";
+import { UsagePanel } from "./usage.js";
 import { Picker, menuView, slashItems, wheel as wheelMenu } from "./menus.js";
 import { ModelPicker } from "./model-picker.js";
 import { isQuotaStatus } from "./quota.js";
@@ -60,6 +61,7 @@ import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, baseName, hexI
 
 const COL_MAX = 800;
 const TIMELINE_MIN = 120; // px of chat a tall dialog card leaves on screen (its list scrolls instead)
+const DOUBLE_PRESS_MS = 600; // a second Enter this soon after a send is a double press, not "send it now"
 const FAST_MS = 10_000; // how long a new chat or host is polled fast (100 ms) for its place and its host's hiding
 const APP_READ_AFTER_ECHO = 380; // ms from seeing a label echo to just before the app's next read (beforeAppRead)
 let VIEWS = 0;
@@ -97,6 +99,7 @@ export default class HerdrChat extends View {
     this.full = new Map();
     this.dialog = new DialogCard((cx) => { this.debug?.mark(); cx?.notify(); }, () => this.composer.focus());
     this.picker = null;
+    this.usagePanel = new UsagePanel(this, cx);
     this.handoff = null;
     this.transcript = false;
     this.flashText = null;
@@ -443,10 +446,12 @@ export default class HerdrChat extends View {
     }
     // A reopened chat in a hand-off: its TUI gone (closed while the mod was away), resume;
     // still running but never reported (the mod reloaded before it could), report it.
-    if (this.store.loaded && !this.handoffChecked && Date.now() - (this.loadedAt ?? 0) > 1500) {
+    // The host resumes by itself within a few seconds of the TUI's end, so a gone one gets that long first.
+    const live = (a) => terminals().some((x) => x.address === a && x.state === "live");
+    const ended = this.store.state.handoff?.terminal && !live(this.store.state.handoff.terminal);
+    if (this.store.loaded && !this.handoffChecked && Date.now() - (this.loadedAt ?? 0) > (ended ? 10000 : 1500)) {
       this.handoffChecked = true;
       const h = this.store.state.handoff;
-      const live = (a) => terminals().some((x) => x.address === a && x.state === "live");
       if (this.store.state.phase === "handoff" && h && !this.handoff) {
         const tui = h.terminal ?? terminals().find((x) => x.state === "live" && x.labels?.["herdr-chat.tui"] === this.chat)?.address ?? null;
         if (h.terminal && !live(h.terminal)) {
@@ -1154,7 +1159,8 @@ export default class HerdrChat extends View {
     this.composer.focus();
   }
 
-  // `mode`: "auto" (Enter: steers while the agent works) or "followUp" (Alt+Enter: after this run).
+  // `mode`: "auto" (Enter: while the agent works, it reads it at its next step), "now" (Ctrl/Cmd+Enter: the agent is
+  // interrupted for it) or "followUp" (Alt+Enter: after this run). With nothing typed, the first two send what waits now.
   // A follow-up taken out of its lane for editing goes back to it on Enter (its lane never changes implicitly).
   send(cx, mode = "auto") {
     // A pasted image still being saved has no file to send yet: the message waits for it, as typed.
@@ -1165,7 +1171,7 @@ export default class HerdrChat extends View {
     const draft = this.composer.draftSnapshot();
     const text = this.composer.message().replace(/\s+$/, "");
     const images = draft.images.map((c) => c.path);
-    if (!text.trim() && !images.length) return;
+    if (!text.trim() && !images.length) return mode === "followUp" ? undefined : this.hurry(mode, cx);
     const m = /^\/(\S+)\s*([\s\S]*)$/.exec(text.trim());
     // /reload on a host older than the install restarts the host, not just the agent.
     if (m?.[1] === "reload" && !images.length && this.updater.canRestart(this.conn.welcome)) {
@@ -1200,6 +1206,7 @@ export default class HerdrChat extends View {
     const id = `ui-${hexId(24)}`;
     if (!this.draftWrite((journal) => journal.sending(id, draft))) return;
     this.editingQueued = null;
+    this.sentAt = Date.now();
     this.composer.clear();
     this.timeline.toBottom();
     // A failed send's draft goes back to the composer (a rejection after the host answered `pending`
@@ -1218,6 +1225,13 @@ export default class HerdrChat extends View {
       }
       cx.notify();
     });
+  }
+
+  // Nothing typed: the message that waits for the agent goes now. Not on Enter's own double press, which sent it.
+  hurry(mode, cx) {
+    const id = this.store.working() ? waitingId(this.store.state, mode === "now") : null;
+    if (!id || (mode === "auto" && Date.now() - (this.sentAt ?? 0) < DOUBLE_PRESS_MS)) return;
+    this.queueRow("now", id, cx);
   }
 
   abort(cx) {
@@ -1249,6 +1263,7 @@ export default class HerdrChat extends View {
       return this.openModelPicker(cx, { showEffort: true });
     }
     if (name === "resume") return this.openSessionsPicker(cx);
+    if (name === "usage") return this.openUsage(cx);
     if (name === "fork") return this.openForkPicker(cx);
     if (name === "transcript") return this.showTranscript(cx);
     if (name === "copy") {
@@ -1416,6 +1431,13 @@ export default class HerdrChat extends View {
     cx.notify();
   }
 
+  // The /usage panel (usage.js), in the pickers' place.
+  openUsage(cx) {
+    if (this.picker === this.usagePanel) return this.closePicker(cx);
+    this.openPicker(this.usagePanel, cx);
+    if (this.picker === this.usagePanel) this.usagePanel.opened(cx);
+  }
+
   // A press outside the open menu or picker closes it (the composer keeps its text).
   outside(cx) {
     if (this.picker) {
@@ -1449,6 +1471,7 @@ export default class HerdrChat extends View {
     const toggle = (kind, open) => (this.picker?.kind === kind ? this.closePicker(cx) : open());
     switch (a) {
       case "steer": return this.send(cx);
+      case "sendNow": return this.send(cx, "now");
       case "followUp": return this.send(cx, "followUp");
       case "model": return toggle("model", () => this.openModelPicker(cx));
       case "effort": return toggle("model", () => this.openModelPicker(cx, { showEffort: true }));
@@ -1500,15 +1523,16 @@ export default class HerdrChat extends View {
     this.setCurrentEffort(next, cx);
   }
 
-  // A queued row (chrome.js queueChips): × removes it, ⇄ moves it to the other
+  // A queued row (chrome.js queueChips): Send now interrupts the agent for it, × removes it, ⇄ moves it to the other
   // lane, a click takes it back into the composer (sending re-queues it).
   queueRow(op, id, cx) {
     const q = /** @type {{steeringIds?: (string | null)[]}} */ (this.store.state.queue);
     const lane = q?.steeringIds?.includes(id) ? "steer" : "followUp";
+    if (op === "now") return this.fire("queue_now", { message: id }, cx);
     if (op === "remove") return this.fire("queue_remove", { message: id }, cx);
     if (op === "move") {
       const to = lane === "steer" ? "followUp" : "steer";
-      this.flash(to === "steer" ? "Steering with it now" : "Moved to the follow-ups: it goes after this run", cx);
+      this.flash(to === "steer" ? "It goes in at the agent's next step" : "Moved to the follow-ups: it goes after this run", cx);
       return this.fire("queue_move", { message: id, to }, cx);
     }
     if (op === "edit") {
@@ -1516,7 +1540,7 @@ export default class HerdrChat extends View {
         this.toComposer(d?.text ?? "", (d?.images ?? []).map((path) => ({ path })));
         this.editingQueued = { lane };
         const k = chordOf("steer") === "enter" || !chordOf("steer") ? "Enter" : keyHint("steer");
-        this.flash(lane === "followUp" ? `Editing a follow-up: ${k} queues it again` : `Editing a steer: ${k} steers with it`, cx);
+        this.flash(lane === "followUp" ? `Editing a follow-up: ${k} queues it again` : `Editing: ${k} sends it again`, cx);
         this.debug.mark();
       });
     }
@@ -2070,6 +2094,8 @@ export default class HerdrChat extends View {
       case "chip:model": return this.openModelPicker(cx);
       case "chip:thinking": return this.openModelPicker(cx, { showEffort: true });
       case "chip:permission": return this.openModePicker(cx);
+      case "chip:usage": return this.openUsage(cx);
+      case "usage:refresh": this.usagePanel.load(cx); break;
       case "handoff:return": return this.returnToChat(cx);
       case "handoff:show": return this.showHandoff(cx);
       case "handoff:close": return this.closeTui(cx);
@@ -2250,7 +2276,7 @@ export default class HerdrChat extends View {
     if (this.peekMode) return this.closePeek();
     if (this.leavingChat) return;
     const s = this.store.state;
-    const pending = this.working() || s.dialog || s.queue?.steering?.length || s.queue?.followUp?.length
+    const pending = this.working() || s.dialog || s.queue?.steering?.length || s.queue?.followUp?.length || s.queue?.now
       || this.composer.value.trim() || this.composer.chips.length;
     if (pending) {
       const now = Date.now();
@@ -2269,15 +2295,10 @@ export default class HerdrChat extends View {
         const place = this.findPlace();
         if (!place) throw new Error("Can't find this chat's pane yet.");
         if (this.shellReturn && terminals().some((t) => t.address === this.shellReturn.terminal && t.state === "live")) {
-          const local = (id) => !String(id).includes("/");
-          const cfg = await readConfig();
-          const request = { action: "return", chat: this.chat, pane: place.pane, tab: place.tab,
-            expected: { tabs: spaces().flatMap((sp) => sp.tabs.map((t) => t.id)).filter(local), panes: panes().map((p) => p.pane).filter(local) } };
           // This chat view is destroyed by the swap. The layout controller
           // can still give the shell keyboard focus once Herdr mounts it.
           if (focused()?.pane === place.pane) run(`new-chat.focus-shell:${place.tab}:${place.pane}:${this.shellReturn.terminal}`);
-          const r = await exec(cfg.node || "node", [`${appHome()}/data/herdr-chat/terminal-pane.mjs`, cfg.hc || "hc", JSON.stringify(request)], { timeout: 5000 });
-          if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't restore the original shell.");
+          await swapPane({ action: "return", chat: this.chat, pane: place.pane, tab: place.tab });
           restored = true;
           return;
         }
@@ -2315,9 +2336,9 @@ export default class HerdrChat extends View {
 
   // mode "session": the chat's session in the agent's TUI (op handoff → its
   // argv, then resume); "utility": a built-in's own argv (/login, /settings),
-  // in the chat's folder, then resume. Either runs in a terminal with no pane,
-  // shown in a dialog over the chat (openTermDialog): the chat stays where it
-  // is, and the dialog closes when the terminal ends. `input`: typed into the
+  // in the chat's folder, then resume. A session's TUI takes the chat's own pane
+  // (showTui); a utility is a short visit, in a dialog over the chat
+  // (openTermDialog) that closes when its terminal ends. `input`: typed into the
   // terminal once the agent is idle ("/login"), so the person lands on that screen.
   startHandoff(mode, name, cx, utilityArgv, input) {
     if (this.sub) return this.flash(`/${name} isn't available in a sub-agent's chat: its parent drives this session (/transcript shows the host's terminal)`, cx);
@@ -2336,18 +2357,23 @@ export default class HerdrChat extends View {
           if (!d?.argv?.length) throw new Error("this chat has no session yet");
           argv = prog ? withProgram(d.argv, prog) : [...d.argv];
         } else argv = prog ? withProgram(utilityArgv, prog) : [...utilityArgv];
-        // No herdr.space/tab labels: no pane, so the layout and the chat's tab stay as they are.
+        // No herdr.space/tab labels: Herdr gives it no pane of its own.
         const r = await hc(["run", "--bg", "--json", "--no-parent", "--name", `chat-tui-${this.chat}`, "--cwd", this.cwd ?? this.store.state.cwd ?? "/",
           "--label", `herdr-chat.tui=${this.chat}`, "--", ...argv]);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || "hc run failed");
         this.handoff.terminal = JSON.parse(r.stdout).address;
         this.handoff.argv = argv;
         this.log(`handoff ${name}: ${argv.join(" ")} in ${this.handoff.terminal}`);
-        this.openTermDialog();
-        // The host owns the hand-off: it watches this terminal and resumes when it ends.
-        if (mode === "session") this.req("handoff_started", { terminal: this.handoff.terminal }, cx)
-          .then(() => { this.handoff && (this.handoff.reported = true); }, () => {});
-        if (input) this.typeWhenIdle(this.handoff.terminal, input);
+        if (mode === "session") {
+          // The host owns the hand-off: it watches this terminal and resumes when it ends. Told first:
+          // this view goes once its pane shows the terminal.
+          await this.req("handoff_started", { terminal: this.handoff.terminal }, cx)
+            .then(() => { this.handoff && (this.handoff.reported = true); }, () => {});
+          await this.showTui(cx, input);
+        } else {
+          this.openTermDialog();
+          if (input) this.typeWhenIdle(this.handoff.terminal, input);
+        }
       } catch (e) {
         this.flash(`/${name}: ${message(e)}`, cx);
         const wasSession = this.handoff?.mode === "session"; // (a utility never stopped the agent)
@@ -2357,6 +2383,30 @@ export default class HerdrChat extends View {
       this.debug.mark();
       cx.notify();
     });
+  }
+
+  // The agent's TUI in this chat's own pane, the chat hidden behind it (bin/terminal-pane.mjs "tui"). Herdr
+  // unmounts a hidden view, so new-chat (always on screen) does what comes next: it gives the terminal the
+  // keyboard, types `input`, and shows the chat again when the TUI ends or the person asks (its showChatAgain).
+  // A pane that can't be switched: the dialog.
+  async showTui(cx, input = null) {
+    const terminal = this.handoff?.terminal ?? this.store.state.handoff?.terminal;
+    const place = this.findPlace();
+    this.leavingChat = true; // no layout write of this view's while its pane changes
+    try {
+      if (!canShelve()) throw new Error("the layout has no new-chat block (run the full installer)");
+      if (!place || this.placeFrom !== "doc") throw new Error("this chat's pane isn't known yet");
+      run(`new-chat.tui:${place.tab}:${place.pane}:${terminal}:${encodeURIComponent(input ?? "")}`);
+      await swapPane({ action: "tui", chat: this.chat, pane: place.pane, tab: place.tab, terminal });
+      await cx.sleep(5000); // the app takes the change in within a second, and this view with it
+    } catch (e) {
+      this.log(`the terminal UI in the chat's pane: ${message(e)}; in a dialog instead`);
+      const t = terminals().find((x) => x.address === terminal); // (a new one is listed a moment late)
+      if (!t || t.state === "live") {
+        this.openTermDialog();
+        if (input) this.typeWhenIdle(terminal, input);
+      }
+    } finally { this.leavingChat = false; }
   }
 
   // The hand-off's terminal in a dialog over the window, under termbar.js's bar.
@@ -2398,14 +2448,14 @@ export default class HerdrChat extends View {
     this.debug.mark();
   }
 
-  // The banner's Show it: the hand-off's terminal in its dialog again (closed, or
+  // The banner's Show it: the hand-off's terminal in this pane (its dialog closed, or
   // gone with an app restart), else its tab when Open as tab gave it one.
   showHandoff(cx) {
     const term = this.handoff?.terminal ?? this.store.state.handoff?.terminal ?? null;
     if (!term) return;
     const pane = panes().find((p) => p.terminal === term);
     if (pane) run("pane.focus", { pane: pane.pane });
-    else this.openTermDialog();
+    else if (!this.leavingChat) cx.spawn((cx) => this.showTui(cx));
     this.debug.mark();
     cx.notify();
   }
@@ -2585,7 +2635,7 @@ export default class HerdrChat extends View {
       menu: m ? { kind: m.kind, query: m.query, start: m.start ?? null, sel: m.sel, top: m.top ?? 0, count: m.items.length,
         items: m.items.slice(0, 12).map((x) => (typeof x === "string" ? x : x.name)) } : null,
       picker: this.picker ? pickerDump(this.picker) : null,
-      closedBy: this.closedBy ?? null, footerTier: this.footerTier ?? null, footerStatuses: this.footerStatuses ?? null, bottomH: this.bottomH ?? null, queueLabels: queueLabels(s).map((x) => x[0]), byeAt: this.byeAt ?? null,
+      closedBy: this.closedBy ?? null, footerTier: this.footerTier ?? null, footerStatuses: this.footerStatuses ?? null, bottomH: this.bottomH ?? null, hint: this.hintText ?? null, queueLabels: queueLabels(s).map((x) => x[0]), byeAt: this.byeAt ?? null,
       handoff: this.handoff, transcript: this.transcript, hostHandoff: s.handoff ?? null, conflict: s.conflict ?? null,
       confirmClose: Boolean(this.confirmClose),
       placeFrom: this.placeFrom, placeError: this.placeError ?? null, healed: this.healed ?? 0,
@@ -2644,6 +2694,10 @@ export default class HerdrChat extends View {
     if (c.status === "reconnecting" || c.status === "connecting") return row(t.blocked, spinner(12), "Reconnecting…");
     if (s.phase === "exited" || s.phase === "error") return row(t.ansi1, icon("alert", 13), s.error ?? `${this.providerName()} exited`, restart(`Restart ${this.providerName()}`));
     if (s.phase === "handoff") {
+      // On its way to the terminal, or back from it (new-chat's showChatAgain ends the TUI): nothing to decide.
+      const tui = s.handoff?.terminal ?? this.handoff?.terminal ?? null;
+      if (!tui || this.leavingChat) return row(t.muted, spinner(12), `Opening ${this.providerName()} in the terminal…`);
+      if (shared(`chat.tui.back.${tui}`) || !terminals().some((x) => x.address === tui && x.state === "live")) return row(t.muted, spinner(12), "Picking up where the terminal left off…");
       if (this.confirmClose) return row(t.blocked, icon("terminal", 13), `Close ${this.providerName()}'s terminal UI? What it's doing there stops.`,
         [["handoff-close", "Close it", "handoff:close"], ["handoff-cancel", "Cancel", "handoff:cancel"]]);
       return row(t.muted, icon("terminal", 13), `${this.providerName()} is open in its terminal UI. Quit it there, or come back here.`,
@@ -2704,6 +2758,12 @@ export default class HerdrChat extends View {
 
   pad() {
     return this.width && this.width < 600 ? 12 : 24;
+  }
+
+  // The height an overlay above the composer has. In an empty chat the composer sits mid-pane (render()).
+  roomAbove(empty) {
+    const pane = (this.heightPt || 600) / uiScale(), bottom = (this.bottomH ?? 120) / uiScale();
+    return Math.min(620, (empty ? (pane - bottom) / 2 + 24 : pane - bottom) - 28);
   }
 
   colW() {
@@ -2775,17 +2835,20 @@ export default class HerdrChat extends View {
     const below = widgets.filter((w) => w.placement === "belowEditor");
     // The open menu or picker: an overlay above the composer (a Popup anchored to it,
     // painted over the timeline), never in the flow.
-    const menu = this.picker ? this.picker.view(t, (a, cx) => this.action(a, cx), { onOutside: (cx) => this.outside(cx) })
+    const menu = this.picker ? this.picker.view(t, (a, cx) => this.action(a, cx), { onOutside: (cx) => this.outside(cx), width: this.colW(), height: this.roomAbove(empty) })
       : menuView(this.composer.menu, t, { onPick: (i, cx) => this.pickMenu(i, cx), onWheel: (dy, cx) => this.wheel(dy, cx),
         onOutside: (cx) => this.outside(cx), keys: (name) => this.slashKey(name) });
     const footer = footerControls(this, t, { width: this.colW() - 50 });
     const keyName = (a, plain) => (chordOf(a) === "enter" ? plain : keyHint(a));
     const sendKey = keyName("steer", "Enter");
     const followKey = keyName("followUp", null);
+    const nowKey = keyName("sendNow", null);
     const hintText = this.flashText?.text ?? (s.dialog ? (s.dialog.method === "permission" ? "Answer above · Esc denies" : "Answer above · Esc cancels")
       : this.launchQueue.length ? [`${this.launchQueue.length} queued`, "Esc cancels"].join(" · ") : working
-      ? [sendKey && `${sendKey} ${s.capabilities?.steer === false ? "queues" : "steers"}`, followKey && `${followKey} after this run`, "Esc stops"].filter(Boolean).join(" · ")
+      ? (!this.composer.value.trim() && !this.composer.chips.length && waitingId(s) && sendKey ? [`${sendKey} again sends it now`, "Esc stops"]
+        : [sendKey && `${sendKey} ${s.capabilities?.steer === false ? "sends after this run" : "sends"}`, nowKey && `${nowKey} interrupts and sends`, s.capabilities?.steer !== false && followKey && `${followKey} after this run`, "Esc stops"]).filter(Boolean).join(" · ")
       : this.composer.focused && !this.composer.value ? [sendKey && `${sendKey} sends`, "Shift+Enter new line", "/ commands", "@ files", this.peekMode && "Esc closes"].filter(Boolean).join(" · ") : null);
+    this.hintText = hintText;
     const composer = Popup.new("composer-anchor", this.composer.view(t, { ...c, working, footer, action: (a, cx) => this.action(a, cx) }))
       .anchor("bottom_left").w_full()
       .when(Boolean(menu), (e) => e.content(div().w(this.colW()).pb(8).child(menu)));
@@ -2801,7 +2864,7 @@ export default class HerdrChat extends View {
         .child(div().flex_1().min_w(0).text_size(11).truncate().text_color(this.flashText ? t.blocked : t.dim).child(hintText ?? ""))
         .children([branchChip(this, t, { width: this.colW() })].filter(Boolean)));
     let root = v_flex().id("herdr-chat").key_context("HerdrChat").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
-      .on_size_change((sz, cx) => { if (Math.abs(sz.width - this.widthPt) > 0.5) { this.widthPt = sz.width; this.sized(this.width); cx.notify(); } })
+      .on_size_change((sz, cx) => { this.heightPt = sz.height; if (Math.abs(sz.width - this.widthPt) > 0.5) { this.widthPt = sz.width; this.sized(this.width); cx.notify(); } })
       .on_drop((e, cx) => this.drop(e.paths ?? [], cx))
       .children(this.sub ? [this.subBar(t)] : [])
       .children(banner ? [div().flex_none().pt(10).child(this.column(div().child(banner)))] : []);
@@ -2875,6 +2938,7 @@ function pickerDump(pk) {
   const items = pk.items();
   const top = items.slice(0, 12);
   return {
+    ...(pk.kind === "usage" ? { usage: pk.dump() } : {}),
     kind: pk.kind, sel: pk.sel, top: pk.top ?? 0, count: items.length, hint: pk.hint,
     items: top.map((x) => x.value), labels: top.map((x) => x.label), metas: top.map((x) => x.meta ?? null),
     ...(pk.kind === "model" ? { archivedView: pk.archivedView, expandedEffort: pk.expandedEffort,

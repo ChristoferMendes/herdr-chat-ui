@@ -6,7 +6,7 @@
 // a pane's `hidden`, so the document is written here (doc.get, edit, doc.set
 // with the version read; docs/dev/research/split-glitch.md §2–§3).
 
-import { exec, panes, spaces } from "herdr";
+import { appHome, exec, layout, panes, spaces } from "herdr";
 import * as fs from "fs/promises";
 import { readConfig, stateDir } from "./connection.js";
 import { PLATFORM } from "./platform.js";
@@ -142,4 +142,19 @@ export async function hideHost(tab, terminal, { tries = 4, force = false, before
       if (e?.kind !== "conflict" || i + 1 >= tries) throw e;
     }
   }
+}
+
+/** Whether new-chat's always-on block is in the layout: it alone can bring a chat back from behind a terminal UI. */
+export const canShelve = () => (layout()?.floating ?? []).some((f) => f.content?.mod === "new-chat" && f.content.props?.role === "commands");
+
+/**
+ * A pane swap in one write of the layout document, by the installed terminal-pane.mjs (its header has the
+ * actions), made only while the document holds what the app shows now. Throws with the reason it wasn't made.
+ */
+export async function swapPane(request) {
+  const local = (id) => !String(id).includes("/");
+  const cfg = await readConfig();
+  const expected = { tabs: spaces().flatMap((sp) => sp.tabs.map((t) => t.id)).filter(local), panes: panes().map((p) => p.pane).filter(local) };
+  const r = await exec(cfg.node || "node", [`${appHome()}/data/herdr-chat/terminal-pane.mjs`, cfg.hc || "hc", JSON.stringify({ ...request, expected })], { timeout: 5000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "The panel couldn't be switched.");
 }

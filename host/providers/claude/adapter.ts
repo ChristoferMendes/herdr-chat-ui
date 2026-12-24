@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { ClaudeProcess } from "./process.ts";
 import type { ClaudeRecord } from "./process.ts";
 import { ClaudeMapper, claudeUsageLimits } from "./mapper.ts";
+import { claudeAccount } from "./usage.ts";
 import { QuotaRefresh } from "../../../extension/quota-refresh.ts";
 import { mcpFailureNotice } from "../mcp.ts";
 import { agentEnv } from "../env.ts";
@@ -14,7 +15,7 @@ import { historyEvents, hasMessages, forkPoints } from "./history.ts";
 import { sessionPath, sessionIdOf, sessionFiles, describeSession, liveHolder, readUserSettings, codeModeSession } from "./sessions.ts";
 import type {
   ProviderAdapter, AdapterHost, AdapterOptions, Capabilities, StartInfo, NormalizedEvent, AskAnswer, ImageBlock, ModelInfo,
-  AgentCommand, AgentModel, SessionSource, UsageInfo, Prompt, Disposition, PermissionMode, PermissionChoice, ForkPoint, Question,
+  AgentCommand, AgentModel, SessionSource, UsageInfo, AccountReport, Prompt, Disposition, PermissionMode, PermissionChoice, ForkPoint, Question,
 } from "../types.ts";
 import { CLAUDE_TOOLS } from "./tools.ts";
 import { asSent } from "./skills.ts";
@@ -88,12 +89,18 @@ export class ClaudeAdapter implements ProviderAdapter {
   private costBase = 0;
   private asks = new Map<string, PendingAsk>();
   private tasks = new Map<string, { callId: string; name: string; timer: NodeJS.Timeout }>();
+  /** The turn's own commands running now (`tasks`, without a subagent's): they can go on in the background. */
+  private foreground = new Set<string>();
+  /** The person's own messages sent mid-run (`Prompt.soon`): a command makes way for these, not for a subagent's report. */
+  private soon = new Set<string>();
   /** The polled output a Bash card shows, by call id, until the tool ends. */
   private liveOutput = new Map<string, string>();
   private lastRecordAt = Date.now();
   private watchdog: NodeJS.Timeout | null = null;
   private quota: QuotaRefresh | null = null;
   private quotaRevision = 0;
+  /** This CLI answers get_usage without a turn. */
+  private canReadUsage = false;
   private settleTimer: NodeJS.Timeout | null = null;
   private interruptTimer: NodeJS.Timeout | null = null;
   private compactWaiter: { resolve: () => void; reject: (e: Error) => void } | null = null;
@@ -211,7 +218,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     } else this.emit({ type: "permission_mode", mode: this.permissionMode });
     this.emitModel();
     if (this.effort) this.emit({ type: "thinking", level: this.effort });
-    if (this.proc === p && !p.exited && Array.isArray(init.capabilities) && init.capabilities.includes("get_usage_detached_v1")) {
+    this.canReadUsage = Array.isArray(init.capabilities) && init.capabilities.includes("get_usage_detached_v1");
+    if (this.proc === p && !p.exited && this.canReadUsage) {
       this.quota = new QuotaRefresh(async () => {
         const revision = this.quotaRevision;
         const usage: Rec = await p.control({ subtype: "get_usage", detached: true, skip_behaviors: true }, 12_000);
@@ -326,6 +334,8 @@ export class ClaudeAdapter implements ProviderAdapter {
   private endSessionState(): void {
     for (const t of this.tasks.values()) clearInterval(t.timer);
     this.tasks.clear();
+    this.foreground.clear();
+    this.soon.clear();
     this.liveOutput.clear();
     for (const t of [this.settleTimer, this.interruptTimer]) if (t) clearTimeout(t);
     this.settleTimer = this.interruptTimer = null;
@@ -468,7 +478,11 @@ export class ClaudeAdapter implements ProviderAdapter {
         return;
       }
       case "task_started":
-        if (rec.task_type === "local_bash" && typeof rec.tool_use_id === "string" && typeof rec.task_id === "string") this.pollTask(rec.task_id, rec.tool_use_id);
+        if (rec.task_type === "local_bash" && typeof rec.tool_use_id === "string" && typeof rec.task_id === "string") {
+          this.pollTask(rec.task_id, rec.tool_use_id);
+          if (rec.owned_by_subagent !== true) this.foreground.add(rec.task_id);
+          this.letIn();
+        }
         return;
       case "task_notification":
       case "task_updated": {
@@ -477,6 +491,7 @@ export class ClaudeAdapter implements ProviderAdapter {
           const t = this.tasks.get(rec.task_id);
           if (t) clearInterval(t.timer);
           this.tasks.delete(rec.task_id);
+          this.foreground.delete(rec.task_id);
         }
         return;
       }
@@ -505,11 +520,23 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.tasks.set(taskId, { callId, name, timer });
   }
 
+  /**
+   * A message waits and the turn is on a command: the command goes on in the background (Ctrl+B in Claude Code's own
+   * TUI), so the turn reads the message now. Claude Code reports the command's end itself. It can only move one it has
+   * made a task (after ~3 s), so this is asked again at `task_started`; a CLI without the request lets the message wait.
+   */
+  private letIn(): void {
+    if (!this.foreground.size || this.mapper.aborting || !this.mapper.queueEvent().steeringIds?.some((id) => id && this.soon.has(id))) return;
+    this.foreground.clear();
+    this.proc?.control({ subtype: "background_tasks" }, 5_000).catch((e) => this.host?.log(`background_tasks: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
   private stopTask(callId: string): void {
     for (const [id, t] of this.tasks) {
       if (t.callId !== callId) continue;
       clearInterval(t.timer);
       this.tasks.delete(id);
+      this.foreground.delete(id);
     }
   }
 
@@ -630,7 +657,11 @@ export class ClaudeAdapter implements ProviderAdapter {
       ? [...p.images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mimeType, data: i.data } })), ...(text ? [{ type: "text", text }] : [])]
       : text;
     if (!proc.write({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid, priority })) throw new Error("Claude Code is not running");
-    if (p.busy) this.emit(this.mapper.queueEvent());
+    if (p.busy) {
+      if (p.soon) this.soon.add(uuid);
+      this.emit(this.mapper.queueEvent());
+      this.letIn();
+    }
     return { disposition: p.busy ? "queued" : "started" };
   }
 
@@ -665,6 +696,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.mapper.aborting = true;
     for (const t of this.tasks.values()) clearInterval(t.timer);
     this.tasks.clear();
+    this.foreground.clear();
     p.control({ subtype: "interrupt", cancel_queued: true }, 0)
       .then(() => {
         // Nothing was running (the turn hadn't started): don't mark the next run aborted.
@@ -710,6 +742,16 @@ export class ClaudeAdapter implements ProviderAdapter {
         const description = typeof c.description === "string" ? c.description : "";
         return { name: c.name, description, source: /\((user|project|plugin[^)]*|managed)\)\s*$/.test(description) ? "skill" : "extension" };
       });
+  }
+
+  async accountUsage(): Promise<AccountReport> {
+    if (!this.canReadUsage) return { accounts: [], note: "This version of Claude Code doesn't report its account's limits: update it to see them." };
+    const revision = this.quotaRevision;
+    const r: Rec = await this.require().control({ subtype: "get_usage", detached: true, skip_behaviors: true }, 12_000);
+    const limits = claudeUsageLimits(r);
+    if (limits.length && revision === this.quotaRevision) this.emit({ type: "limits", limits }); // the footer agrees with the panel
+    const account = claudeAccount(r);
+    return account ? { accounts: [account] } : { accounts: [], note: "This Claude Code login has no subscription limits." };
   }
 
   async usage(): Promise<UsageInfo> {

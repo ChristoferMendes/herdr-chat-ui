@@ -231,14 +231,16 @@ export type EventOf<T extends NormalizedEvent["type"]> = Extract<NormalizedEvent
 
 export type PromptMode = "auto" | "steer" | "followUp";
 
-/** What `prompt` sends. */
-export type Prompt = { id: string; text: string; lead?: SkillLead; images: ImageBlock[]; mode: PromptMode; busy: boolean };
+/** What `prompt` sends. `soon`: the person's own message, so an agent that can moves the command it waits on out of its way. */
+export type Prompt = { id: string; text: string; lead?: SkillLead; images: ImageBlock[]; mode: PromptMode; busy: boolean; soon?: boolean };
 
 /**
  * "started": a run begins; "handled": the agent answered without a run (a
- * local command); "queued": it waits for the current run.
+ * local command); "queued": it waits for the current run; "refused": the agent
+ * takes nothing mid-run just now (its run is ending): the core holds the
+ * message for after it.
  */
-export type Disposition = "started" | "handled" | "queued" | (string & {});
+export type Disposition = "started" | "handled" | "queued" | "refused" | (string & {});
 
 export type AgentCommand = { name: string; description: string; source: "extension" | "prompt" | "skill" };
 export type AgentModel = { provider: string; id: string; name: string; reasoning: boolean; enabled: boolean; thinkingLevels?: string[] };
@@ -267,6 +269,32 @@ export type UsageInfo = { contextTokens: number | null; contextWindow: number | 
  * `id` is the agent's name for the window (tests, logs): the chat never reads it.
  */
 export type UsageLimit = { id: string; label: string; usedPercent: number; resetsAt: number | null };
+
+/** A window in the /usage report. `scope`: the model or feature it counts, when it isn't all of the account's use. */
+export type UsageWindow = UsageLimit & { scope?: string };
+/**
+ * One account in the /usage report. Numbers and plan names only: never an email, an account id or a credential.
+ * A field the agent doesn't report is left out, and the chat shows nothing for it (0 free resets is a report).
+ */
+export type AccountUsage = {
+  /** Whose limits these are: "Claude", "Codex". */
+  name: string;
+  /** "Pro", "Plus"; null when unknown. */
+  plan: string | null;
+  windows: UsageWindow[];
+  /** Resets the person can still use for free, and when the first of them expires (ms; null: never, or unknown). */
+  resets?: { available: number; expiresAt: number | null };
+  /** Paid use on top of the plan: `value` as shown ("$3.20 of $50.00 this month"). */
+  credits?: { label: string; value: string; usedPercent: number | null };
+  /** What the week's use went to, as shares of it (percent), largest first. */
+  breakdown?: { label: string; percent: number }[];
+  /** Tokens per day (YYYY-MM-DD), oldest first. */
+  daily?: { date: string; tokens: number }[];
+  /** When these numbers were read (ms), when that can be before the report. */
+  at?: number;
+};
+/** `note`: why there are no accounts, for the person ("… has no subscription limits"). */
+export type AccountReport = { accounts: AccountUsage[]; note?: string };
 
 /** Errors from commands. `agentExited`: the agent went away before answering (the exit is reported separately). */
 export class AgentError extends Error {
@@ -356,6 +384,8 @@ export interface ProviderAdapter {
   /** Read at start and on a session change, and again on each `commands_changed`. */
   commands(): Promise<AgentCommand[]>;
   usage(): Promise<UsageInfo>;
+  /** Optional: the account's usage for /usage, read now. Without it the panel shows the session's own numbers. */
+  accountUsage?(): Promise<AccountReport>;
   /**
    * The argv of the agent's own TUI on this session, run in the chat's cwd.
    * `handoffFile`: where the TUI reports the session it is on (Pi's lock

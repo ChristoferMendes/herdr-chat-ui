@@ -22,7 +22,7 @@ test("devin: a chat of its own: a reply with its file refs as links, a tool card
     await c.waitFor(idle, 10_000);
     assert.equal(c.state.provider, "devin");
     assert.equal(c.state.providerName, "Devin");
-    assert.equal(c.state.capabilities.steer, false);
+    assert.equal(c.state.capabilities.steer, true, "it takes prompts mid-turn");
     assert.equal(c.state.capabilities.cost, false);
     assert.deepEqual(c.state.capabilities.thinkingLevels, []);
     assert.equal(c.state.sessionFile, null, "nothing to resume before the first turn");
@@ -142,7 +142,7 @@ test("devin: Devin exits mid-turn: the run closes, a held message comes back, th
     await c.waitFor(idle, 10_000);
     await c.req("send", { text: "crash now" });
     await c.waitFor((x: any) => x.state.phase === "working", 3000, "working");
-    assert.equal((await c.req("send", { text: "held one" })).disposition, "queued");
+    assert.equal((await c.req("send", { text: "held one", mode: "followUp" })).disposition, "queued");
     await c.waitFor((x: any) => x.state.phase === "exited", 8000, "exited");
     assert.match(c.state.error ?? "", /crashing mid-turn|exited/);
     assert.ok(c.items.every((i: any) => !i.streaming), "nothing left streaming");

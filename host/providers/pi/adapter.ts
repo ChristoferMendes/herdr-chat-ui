@@ -15,7 +15,7 @@ import { newId } from "../../timeline.ts";
 import { EXTENSION_SENDER } from "../../sender.ts";
 import type {
   ProviderAdapter, AdapterHost, AdapterOptions, Capabilities, StartInfo, NormalizedEvent, AssistantBlock, AskAnswer, ImageBlock,
-  ModelInfo, AgentCommand, AgentModel, SessionSource, UsageInfo, Prompt, Disposition, SkillLead, StopReason, Usage, EventOf, ForkPoint,
+  ModelInfo, AgentCommand, AgentModel, SessionSource, UsageInfo, AccountUsage, AccountReport, Prompt, Disposition, SkillLead, StopReason, Usage, EventOf, ForkPoint,
 } from "../types.ts";
 import { PI_TOOLS } from "./tools.ts";
 import { expandSkills, piSkillBlock, PiSkillFiles, userText } from "./skill.ts";
@@ -35,6 +35,19 @@ export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "x
 // This module can run as source or bundled into host/main.js.
 const quotaExtension = ["../../../extension/herdr-chat-quota.ts", "../extension/herdr-chat-quota.ts"]
   .map((relative) => fileURLToPath(new URL(relative, import.meta.url))).find((file) => existsSync(file));
+
+/** The quota extension's command that reads the account's usage, and the status it answers on (JSON: AccountUsage). */
+const USAGE_COMMAND = "herdr-chat-usage";
+const USAGE_STATUS = "herdr-chat.usage.v1";
+
+function parseAccount(text: unknown): AccountUsage | null {
+  try {
+    const a = typeof text === "string" && text ? JSON.parse(text) : null;
+    return a && Array.isArray(a.windows) ? a : null;
+  } catch {
+    return null;
+  }
+}
 
 export function piModelEffortLevels(model: Rec): string[] {
   if (model?.reasoning !== true) return [];
@@ -171,6 +184,7 @@ export class PiAdapter implements ProviderAdapter {
   private opts: AdapterOptions;
   private proc: PiProcess | null = null;
   private host: AdapterHost | null = null;
+  private account: AccountUsage | null = null;
   private activity = 0;
   private probeTimer: NodeJS.Timeout | null = null;
   /**
@@ -455,6 +469,10 @@ export class PiAdapter implements ProviderAdapter {
         return;
       }
       case "setStatus":
+        if (ev.statusKey === USAGE_STATUS) { // from the chat's own extension, for /usage: not a status to show
+          this.account = parseAccount(ev.statusText);
+          return;
+        }
         this.emit({ type: "status", key: String(ev.statusKey ?? ""), text: typeof ev.statusText === "string" && ev.statusText.length ? ev.statusText : null });
         return;
       case "setWidget":
@@ -649,6 +667,7 @@ export class PiAdapter implements ProviderAdapter {
     const d = (await this.require().request("get_commands", {}, 15_000)) as Rec;
     const list: Rec[] = (Array.isArray(d?.commands) ? d.commands : []).filter((c: Rec) => c && typeof c === "object" && typeof c.name === "string");
     return list
+      .filter((c: Rec) => c.name !== USAGE_COMMAND)
       .map((c: Rec) => ({ name: c.name, description: typeof c.description === "string" ? c.description : "", source: c.source === "prompt" || c.source === "skill" ? c.source : "extension" }));
   }
 
@@ -663,6 +682,15 @@ export class PiAdapter implements ProviderAdapter {
     const [first, ...more] = lead.skills;
     const blocks = more.length ? await Promise.all(more.map(async (s) => piSkillBlock(s.name, await this.skillFiles.path(s.command)))) : [];
     return expandSkills(first!, blocks, lead.rest);
+  }
+
+  /** The chat's extension in Pi (extension/herdr-chat-quota.ts) reads it with Pi's own login, on its command. */
+  async accountUsage(): Promise<AccountReport> {
+    const pi = this.require();
+    const d = (await pi.request("get_commands", {}, 15_000)) as Rec;
+    // Only where the extension is loaded: without it, Pi would send the text to the model.
+    if (Array.isArray(d?.commands) && d.commands.some((c: Rec) => c?.name === USAGE_COMMAND)) await pi.request("prompt", { message: `/${USAGE_COMMAND}` }, 20_000);
+    return this.account ? { accounts: [this.account] } : { accounts: [], note: "Pi reports limits for a ChatGPT (Codex) subscription, while one of its models is selected." };
   }
 
   async usage(): Promise<UsageInfo> {

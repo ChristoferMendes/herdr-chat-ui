@@ -29,11 +29,12 @@ test("omp: a chat of its own: its name, its / commands (sent after session/new),
     const c = h.client;
     assert.equal(c.state.provider, "omp");
     assert.equal(c.state.providerName, "omp");
-    assert.equal(c.state.capabilities.steer, false);
+    assert.equal(c.state.capabilities.steer, true, "it advertises _session/steering");
     assert.equal(c.state.capabilities.cost, true);
 
     // omp's commands arrive 50 ms after session/new answers: the menu still gets them.
-    await c.waitFor((x) => x.state.commands.some((y: any) => y.name === "usage" && y.source === "extension"), 3000, "omp's commands in the / menu");
+    await c.waitFor((x) => x.state.commands.some((y: any) => y.name === "handoff" && y.source === "extension"), 3000, "omp's commands in the / menu");
+    assert.deepEqual(c.state.commands.filter((y: any) => y.name === "usage").map((y: any) => y.source), ["builtin"], "the chat's own /usage, not omp's text one");
 
     // The thinking picker: omp's levels, and a pick reaches omp (whose option is `thinking`, not thought_level).
     assert.deepEqual(c.state.capabilities.thinkingLevels, ["off", "auto", "low", "medium", "high"]);

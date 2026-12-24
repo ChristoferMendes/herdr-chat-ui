@@ -53,6 +53,7 @@ export function builtins(ctx: BuiltinContext): Command[] {
   if (caps.rename) out.push(B("name", "Name this session", "host", "<name>"));
   out.push(B("resume", "Resume another session", "client"));
   out.push(B("reload", `Restart ${n} on this session (re-reads its login, settings and extensions)`, "host"));
+  out.push(B("usage", "Show usage limits, when they reset, and this session's tokens", "client"));
   out.push(B("copy", "Copy the last answer", "client"));
   out.push(B("transcript", "Show the plain transcript", "client"));
   if (caps.tui) out.push(B("tui", `Continue this session in ${n}'s terminal UI`, "client"));
@@ -71,7 +72,7 @@ export function builtins(ctx: BuiltinContext): Command[] {
 }
 
 /** Every core built-in name, offered or not: an agent command with one of these names is never listed. */
-const ALL_BUILTIN_NAMES = new Set(["model", "thinking", "compact", "new", "clear", "name", "resume", "reload", "copy", "transcript", "tui", "login", "settings", "scoped-models", "fork"]);
+const ALL_BUILTIN_NAMES = new Set(["model", "thinking", "compact", "new", "clear", "name", "resume", "reload", "usage", "copy", "transcript", "tui", "login", "settings", "scoped-models", "fork"]);
 
 export function mergeCommands(builtin: Command[], agentCommands: unknown): Command[] {
   const out = [...builtin];

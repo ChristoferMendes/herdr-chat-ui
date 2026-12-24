@@ -21,6 +21,16 @@ export function openChatPeek(addr) {
   return true;
 }
 
+// A chat whose agent is open in its own terminal UI (its Terminal button, /tui) is one conversation with two
+// agents to Herdr: the TUI on screen, and the chat's host behind it. The host's row goes from `list` meanwhile.
+export function dropBehindTui(list) {
+  const all = new Map(terminals().map((t) => [t.address, t]));
+  const open = new Set(list.map((a) => all.get(a.address)?.labels?.["herdr-chat.tui"]).filter(Boolean));
+  if (!open.size) return;
+  const kept = list.filter((a) => !open.has(all.get(a.address)?.labels?.["herdr-chat.chat"]));
+  list.splice(0, list.length, ...kept);
+}
+
 // Herdr marks an agent focused only while its own pane is, and a chat's host pane is
 // hidden: the person types in the chat's pane. So while a chat pane has the keyboard,
 // the chat host of its tab is marked focused in `list` (this render's agents()), which

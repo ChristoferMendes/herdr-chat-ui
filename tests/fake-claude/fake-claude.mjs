@@ -312,13 +312,22 @@ async function runTool(step, ctx) {
   let taskId = null;
   if (step.task) {
     taskId = `bfake${msgIndex}`;
-    const t = { output: "", done: false };
+    const t = { output: "", done: false, moved: false };
     tasks.set(taskId, t);
     out({ type: "system", subtype: "task_started", task_id: taskId, tool_use_id: id, description: input.description ?? name, task_type: "local_bash", ...base() });
     try {
-      for (const line of step.task.lines ?? []) {
+      for (const [i, line] of (step.task.lines ?? []).entries()) {
         await sleep(step.task.everyMs ?? 300);
         check();
+        if (t.moved) { // `background_tasks`: the call ends now, and the command goes on by itself
+          const rest = step.task.lines.slice(i);
+          setTimeout(() => {
+            t.output += rest.join("\n") + "\n";
+            t.done = true;
+            out({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: id, status: "completed", summary: "done", ...base() });
+          }, (rest.length * (step.task.everyMs ?? 300)) / SPEED);
+          return toolResult(id, `Command was manually backgrounded by user with ID: ${taskId}.`, false, { stdout: t.output, stderr: "", interrupted: false, backgroundTaskId: taskId, backgroundedByUser: true }, meta);
+        }
         t.output += line + "\n";
       }
     } catch (e) {
@@ -738,6 +747,14 @@ async function control(rec) {
       if (!t) return fail("No such task");
       return ok({ output: t.output, total_bytes: t.output.length, truncated: false });
     }
+    case "background_tasks":
+      // Every foreground task goes on in the background (Claude Code 2.1.357): its call ends, the turn goes on.
+      for (const [task_id, t] of tasks) {
+        if (t.done || t.moved) continue;
+        t.moved = true;
+        out({ type: "system", subtype: "task_updated", task_id, patch: { is_backgrounded: true }, ...base() });
+      }
+      return ok({});
     case "list_models":
       return ok({ models: MODELS });
     case "cancel_async_message": {

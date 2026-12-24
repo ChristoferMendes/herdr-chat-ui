@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, shared } from "herdr";
+import { panes, props, run, terminals, theme, home, layout, shared } from "herdr";
 
 const CHAT_AGENTS = new Set(["pi", "claude", "codex", "agy", "omp", "devin"]);
 const COLORED = new Set(["claude", "codex", "agy"]);
@@ -39,7 +39,7 @@ function folder(cwd) {
 }
 
 export default class Pane extends View {
-  init() { this.hovered = false; }
+  init() { this.hovered = false; this.confirm = 0; }
 
   me() {
     return panes().find((p) => p.pane === props()?.pane);
@@ -59,6 +59,25 @@ export default class Pane extends View {
       .child(svg(`mods/personal-chat-pane/${icon}.svg`).size(14));
   }
 
+  // Terminal (a chat's pane) and Chat (its agent's terminal UI, in the same pane): one switch, in one place.
+  toggle(t, pane, id, icon, label, tip, onClick, color = t.muted) {
+    return h_flex().id(`ph-${id}-${pane}`).h(22).px(6).gap(5).items_center().rounded(4).flex_none()
+      .text_color(color).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .child(svg(`mods/chat/icons/${icon}.svg`).size(13)).child(label);
+  }
+
+  // Going back ends the terminal UI: at once when it's idle, on a second click while it works.
+  backToChat(terminal, busy, cx) {
+    if (busy && Date.now() - this.confirm > 4000) {
+      this.confirm = Date.now();
+      cx.timer.after(4100, (cx) => cx.notify());
+      return cx.notify();
+    }
+    this.confirm = 0;
+    run(`new-chat.chat:${terminal}`);
+  }
+
   render(cx) {
     const t = theme();
     const p = this.me();
@@ -72,6 +91,9 @@ export default class Pane extends View {
       : icon(p.program, 14, t.dim);
     const st = chat?.status ?? p.status;
     const cwd = chat?.cwd || folder(p.cwd);
+    const tui = Boolean(p.terminal && terminals().find((x) => x.address === p.terminal)?.labels?.["herdr-chat.tui"]);
+    const busy = st === "working" || st === "blocked";
+    const asking = tui && busy && Date.now() - this.confirm < 4000;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
       .id(`pane-head-${pane}`)
@@ -89,11 +111,6 @@ export default class Pane extends View {
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).when(Boolean(cwd), (el) => el.tooltip(cwd)).child(cwd))
-      .when(Boolean(chat?.tui), (el) => el.child(h_flex().id(`ph-tui-${pane}`).h(22).px(6).gap(5).items_center().rounded(4).flex_none()
-        .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .tooltip(`Open ${chat.name} in its terminal interface`)
-        .on_click((_e, cx) => { cx.stop_propagation(); run("pane.focus", { pane }); run(`chat.pane-tui:${pane}`); })
-        .child(svg("mods/chat/icons/terminal.svg").size(13)).child("Terminal")))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
@@ -101,6 +118,11 @@ export default class Pane extends View {
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
-        .child(this.button(t, `ph-x-${pane}`, "close", isChat ? `chat.pane-exit:${pane}` : "pane.close", isChat ? undefined : { pane })));
+        .child(this.button(t, `ph-x-${pane}`, "close", isChat ? `chat.pane-exit:${pane}` : "pane.close", isChat ? undefined : { pane })))
+      // Last, so the buttons that come with the pointer don't move it.
+      .when(Boolean(chat?.tui), (el) => el.child(this.toggle(t, pane, "tui", "terminal", "Terminal", `Continue this session in ${chat.name}'s terminal UI`,
+        () => { run("pane.focus", { pane }); run(`chat.pane-tui:${pane}`); })))
+      .when(tui, (el) => el.child(this.toggle(t, pane, "chat", "message", asking ? "Stop the run and go back?" : "Chat", "Continue this session in the chat",
+        (cx) => this.backToChat(p.terminal, busy, cx), asking ? t.blocked : t.muted)));
   }
 }

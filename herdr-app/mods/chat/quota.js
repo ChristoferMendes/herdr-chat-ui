@@ -30,6 +30,13 @@ function piWindows({ model, statuses }, now) {
   return [];
 }
 
+/** A window's label as words: "5h" → "5-hour limit". Labels are the host's (host/providers/usage.ts windowLabel). */
+export function limitTitle(label) {
+  const m = /^(\d+)([hd])$/.exec(label ?? "");
+  if (label === "week" || label === "7d") return "Weekly limit";
+  return m ? `${m[1]}-${m[2] === "h" ? "hour" : "day"} limit` : label;
+}
+
 export function quotaWindows(state, agent, now) {
   const windows = agent === "pi" ? piWindows(state, now) : state.limits ?? [];
   return windows.flatMap((w) => {

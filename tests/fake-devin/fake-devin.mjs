@@ -48,7 +48,22 @@ function request(method, params) {
   });
 }
 
+// A prompt while another runs, as the real one takes it (cognition.ai/midTurnPrompts): the running shell goes to the
+// background, the message is answered at once, and every prompt's reply comes together at the turn's end.
+const runs = new Map(); // session → {ids: [prompt request ids], shell: call id | null}
+function midTurn(id, rpcId, text) {
+  const running = runs.get(id);
+  running.ids.push(rpcId);
+  if (running.shell) update(id, { sessionUpdate: "tool_call_update", toolCallId: running.shell, status: "in_progress", _meta: { "cognition.ai/inferenceToolName": "exec", "cognition.ai/background": { by: "user" } } });
+  running.late = running.shell;
+  running.shell = null;
+  update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Noted: ${text}` } });
+  sessions.get(id).history.push({ role: "user", text }, { role: "agent", text: `Noted: ${text}` });
+  running.done = true;
+}
+
 async function runPrompt(id, text) {
+  const running = runs.get(id);
   const s = sessions.get(id);
   s.history.push({ role: "user", text });
   save();
@@ -66,6 +81,16 @@ async function runPrompt(id, text) {
   if (/^slow/.test(text)) {
     update(id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Taking my time." } });
     for (let i = 0; i < 200 && !cancelled(); i++) await sleep(25);
+    return { stopReason: cancelled() ? "cancelled" : "end_turn" };
+  }
+  if (/^build/.test(text)) {
+    const callId = `call_${++n}`;
+    running.shell = callId;
+    update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Building." } });
+    update(id, { sessionUpdate: "tool_call", toolCallId: callId, title: "Ran command", kind: "execute", rawInput: { command: "make build" }, _meta: { "cognition.ai/inferenceToolName": "exec" } });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "in_progress", content: [{ type: "content", content: { type: "text", text: "compiling\n" } }], _meta: { "cognition.ai/inferenceToolName": "exec" } });
+    for (let i = 0; i < 400 && !cancelled() && !running.done; i++) await sleep(25);
+    if (running.late) setTimeout(() => update(id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", content: [{ type: "content", content: { type: "text", text: "compiling\nbuilt\n" } }], _meta: { "cognition.ai/inferenceToolName": "exec", terminal_exit: { exit_code: 0, signal: null } } }), 500);
     return { stopReason: cancelled() ? "cancelled" : "end_turn" };
   }
   if (/^late/.test(text)) {
@@ -110,7 +135,7 @@ async function handle(m) {
   const p = m.params ?? {};
   switch (m.method) {
     case "initialize":
-      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, agentInfo: { name: "fake-devin", version: "1.2.3" } } });
+      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, ...(process.env.FAKE_DEVIN_NO_MIDTURN ? {} : { _meta: { "cognition.ai/midTurnPrompts": true } }) }, agentInfo: { name: "fake-devin", version: "1.2.3" } } });
     case "session/new": {
       const id = `fake-session-${++n}`;
       sessions.set(id, { cwd: p.cwd, title: null, history: [], updatedAt: new Date().toISOString() });
@@ -129,8 +154,13 @@ async function handle(m) {
       return send({ id: m.id, result: { sessions: [...sessions].map(([sessionId, s]) => ({ sessionId, cwd: s.cwd, title: s.title ?? "Untitled", updatedAt: s.updatedAt })) } });
     case "session/prompt": {
       const text = (p.prompt ?? []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      if (runs.has(p.sessionId) && !process.env.FAKE_DEVIN_NO_MIDTURN) return midTurn(p.sessionId, m.id, text);
+      const mine = { ids: [m.id], shell: null };
+      runs.set(p.sessionId, mine);
       const r = await runPrompt(p.sessionId, text);
-      return send({ id: m.id, result: r });
+      if (runs.get(p.sessionId) === mine) runs.delete(p.sessionId);
+      for (const id of mine.ids) send({ id, result: r });
+      return;
     }
     case "session/cancel":
       cancel = true;

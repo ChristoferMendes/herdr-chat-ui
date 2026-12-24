@@ -5,6 +5,9 @@
 // `thinking` (category thought_level), its modes Default and Plan.
 import type { AcpProfile } from "../acp/adapter.ts";
 import { OMP_TOOLS } from "./tools.ts";
+import { OMP_USAGE_ARGS, ompAccounts } from "./usage.ts";
+import { agentEnv } from "../env.ts";
+import { execFileResolved } from "../../process.ts";
 import { ompSessionIdOf, ompSessionPaths } from "./sessions.ts";
 
 export const OMP_PROFILE: AcpProfile = {
@@ -21,4 +24,16 @@ export const OMP_PROFILE: AcpProfile = {
   sessionFiles: ompSessionPaths,
   sessionIdOf: ompSessionIdOf,
   tuiArgs: (id) => ["--resume", id],
+  midRun: (init) => (init?._meta?.steering?.supported === true ? "steering" : null),
+  accountUsage: (command, cwd) => new Promise((resolve, reject) => {
+    execFileResolved(command, OMP_USAGE_ARGS, { cwd, env: agentEnv({}), timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+      if (err) return reject(new Error("omp usage didn't answer"));
+      try {
+        const accounts = ompAccounts(out);
+        resolve(accounts.length ? { accounts } : { accounts, note: "None of omp's logins reports usage limits." });
+      } catch {
+        reject(new Error("omp usage sent something the chat can't read"));
+      }
+    });
+  }),
 };

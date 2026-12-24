@@ -1,5 +1,5 @@
 // chat-agents: Herdr's agents list (the `agents` mod, the sidebar before Herdr 0.1.19)
-// with chat-rules.js's two changes. chat-side makes them in sheet-side's list.
+// with chat-rules.js's changes. chat-side makes them in sheet-side's list.
 //
 // agents-base.js is the shipped mods/agents/main.js and chat-rules.js is
 // herdr-app/mods/chat-rules.js, both copied at install time (a mod may import only
@@ -9,7 +9,7 @@
 // The layout's agents slot points here (install.sh).
 
 import Agents from "./agents-base.js";
-import { markFocusedChat, openChatPeek } from "./chat-rules.js";
+import { dropBehindTui, markFocusedChat, openChatPeek } from "./chat-rules.js";
 import { nextCommand, openOverlay, props } from "herdr";
 
 export default class ChatAgents extends Agents {
@@ -32,6 +32,7 @@ export default class ChatAgents extends Agents {
   }
 
   track(list, now) {
+    dropBehindTui(list);
     markFocusedChat(list);
     super.track(list, now);
   }

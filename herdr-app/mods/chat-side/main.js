@@ -1,5 +1,5 @@
 // chat-side: the agents part of Herdr's sheet-side sidebar (`props.part: "agents"`, the
-// sidebar of Herdr 0.1.19+'s main layout) with chat-rules.js's two changes. Only the
+// sidebar of Herdr 0.1.19+'s main layout) with chat-rules.js's changes. Only the
 // agents block shows this mod: the sidebar's other parts stay sheet-side.
 //
 // sheet-side-base/ is the shipped mods/sheet-side/ and chat-rules.js is
@@ -11,10 +11,11 @@
 
 import SheetSide from "./sheet-side-base/main.js";
 import { AgentList } from "./sheet-side-base/agents.js";
-import { isChatHost, markFocusedChat, openChatPeek } from "./chat-rules.js";
+import { dropBehindTui, isChatHost, markFocusedChat, openChatPeek } from "./chat-rules.js";
 
 class ChatAgentList extends AgentList {
   track(list, now) {
+    dropBehindTui(list);
     markFocusedChat(list);
     super.track(list, now);
   }
