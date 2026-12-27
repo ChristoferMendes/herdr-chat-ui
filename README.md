@@ -201,9 +201,11 @@ restored once its attachment file exists; the text is stored on each edit.
 The full installer enables the chat's pane header in your layout, including on
 single-pane tabs. It leaves custom header mods alone. The header's **Terminal**
 button (or `/tui`) continues the session in the agent's terminal UI in the same
-pane. **Chat** brings the chat back, as does quitting the terminal UI.
+pane. **Chat** brings the chat back, as does quitting the terminal UI. If the
+layout doesn't draw the chat header, the chat draws its own toolbar and opens
+the terminal UI in a dialog with a **Back to chat** button.
 
-The **Default: Chat / Terminal** switch in that header and in the agent launcher
+The **Default: Chat / Terminal** switch in the toolbar and in the agent launcher
 saves how new agents open in Herdr. It applies to the integrated **+** menu, agent
 shortcuts, and bare agent commands when the shell hook is enabled. It doesn't
 switch open sessions: use **Terminal**, **Chat**, or **Continue as chat** for those.

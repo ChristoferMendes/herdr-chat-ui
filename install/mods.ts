@@ -141,9 +141,9 @@ function readShipped(dir: string): Shipped {
  *  (this Herdr ships no such mod) or why not, per mod. */
 export function writeBases(shippedDir: string, stageDir: string, rules = RULES): Record<string, string> {
   const out: Record<string, string> = {};
-  const header = join(stageDir, "personal-chat-pane");
-  if (existsSync(header)) {
-    writeFileSync(join(header, "launch-mode.js"), readFileSync(join(MODS, "new-chat", "launch-mode.js")));
+  for (const mod of ["new-chat", "personal-chat-pane"]) {
+    const folder = join(stageDir, mod);
+    if (existsSync(folder)) writeFileSync(join(folder, "launch-mode.js"), readFileSync(join(MODS, "chat", "launch-mode.js")));
   }
   const started = BASES.some((b) => existsSync(join(shippedDir, b.shipped, "main.js")));
   for (const b of BASES) {

@@ -482,9 +482,9 @@ test("sub-agents note: uninstall touches only the current agents' files, never a
 
 // --- install.sh on a scratch home --------------------------------------------------------
 const has = (c: string) => spawnSync("sh", ["-c", `command -v ${c}`]).status === 0;
-test("install.sh: --no-subagents writes no templates and no notes; a plain install adds both; --uninstall gives back every file as it was", { skip: (process.platform === "win32" && "its fake herdr-app and agents are sh scripts, which Windows doesn't run (install.sh itself runs in Git Bash there)") || (!(has("hc") && has("herdr-app")) && "needs hc and herdr-app") }, () => {
+test("install.sh: installs and uninstalls under XDG_CONFIG_HOME, with or without sub-agent setup", { skip: (process.platform === "win32" && "its fake herdr-app and agents are sh scripts, which Windows doesn't run (install.sh itself runs in Git Bash there)") || (!(has("hc") && has("herdr-app")) && "needs hc and herdr-app") }, () => {
   const d = mkdtempSync(join(tmpdir(), "herdr-chat-installsh-"));
-  const app = join(d, "app");
+  const app = join(d, "config", "herdr-app");
   mkdirSync(join(app, "layouts"), { recursive: true });
   writeFileSync(join(app, "installed.json"), JSON.stringify({ "layout:main": {} }));
   writeFileSync(join(app, "shared.json"), JSON.stringify({ layout: "mine" }));
@@ -499,7 +499,8 @@ test("install.sh: --no-subagents writes no templates and no notes; a plain insta
   const realApp = execFileSync("sh", ["-c", "command -v herdr-app"], { encoding: "utf8" }).trim();
   const appAs = (v: string) => { const f = join(bin, `herdr-app-${v}`); writeFileSync(f, `#!/bin/sh\n[ "$1" = --version ] && { echo 'herdr-app ${v}'; exit 0; }\nexec '${realApp}' "$@"\n`, { mode: 0o755 }); return f; };
   for (const a of ["pi", "claude", "codex", "agy", "omp", "devin"]) writeFileSync(join(bin, a), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HERDR_APP_BIN: appAs("9.0.0"), HOME: join(d, "home"), HERDR_APP_HOME: app, XDG_CONFIG_HOME: join(d, "config"), XDG_DATA_HOME: join(d, "data"), PI_CODING_AGENT_DIR: join(d, "pi"), CLAUDE_CONFIG_DIR: "", CODEX_HOME: "" };
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HERDR_APP_BIN: appAs("9.0.0"), HOME: join(d, "home"), XDG_CONFIG_HOME: join(d, "config"), XDG_DATA_HOME: join(d, "data"), PI_CODING_AGENT_DIR: join(d, "pi"), CLAUDE_CONFIG_DIR: "", CODEX_HOME: "" };
+  delete (env as NodeJS.ProcessEnv).HERDR_APP_HOME;
   const sh = (...a: string[]) => {
     const r = spawnSync(join(ROOT, "install.sh"), a, { encoding: "utf8", env });
     assert.equal(r.status, 0, r.stdout + r.stderr);

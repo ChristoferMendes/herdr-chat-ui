@@ -3,7 +3,9 @@
 if ($env:HC_TERMINAL_ID -notmatch '^t[0-9a-z]+$' -or [Console]::IsInputRedirected) { return }
 $herdrChatApp = Get-Command herdr-app -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $herdrChatApp) { return }
-$herdrChatHome = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $HOME '.config/herdr-app' }
+$herdrChatHome = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME }
+    elseif ($env:XDG_CONFIG_HOME) { Join-Path $env:XDG_CONFIG_HOME 'herdr-app' }
+    else { Join-Path $HOME '.config/herdr-app' }
 
 foreach ($herdrChatAgent in 'pi', 'claude', 'codex', 'agy', 'omp', 'devin') {
     $herdrChatNative = Get-Command $herdrChatAgent -ErrorAction SilentlyContinue | Select-Object -First 1

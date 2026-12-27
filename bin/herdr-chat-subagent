@@ -12,7 +12,7 @@ while [ -L "$self" ]; do
 done
 root="$(cd "$(dirname "$self")/.." && pwd)"
 if [ -z "${HERDR_CHAT_NODE:-}" ]; then
-  cfg="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/chat/config.json"
+  cfg="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/mods/chat/config.json"
   HERDR_CHAT_NODE=$(sed -n 's/.*"node": *"\([^"]*\)".*/\1/p' "$cfg" 2>/dev/null | head -1)
 fi
 main="$root/host/main.js"; [ -f "$main" ] || main="$root/host/main.ts"  # a release's build, else a clone's source

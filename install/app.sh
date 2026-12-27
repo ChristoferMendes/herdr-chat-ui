@@ -24,7 +24,7 @@
 #   taken); pi/claude/codex: that agent's chat at once (unbound by default).
 #   A chord you choose replaces what had it; uninstall puts that back.
 #
-# What it does, in the app home ($HERDR_APP_HOME, else ~/.config/herdr-app):
+# What it does, in Herdr's app home ($HERDR_APP_HOME, else $XDG_CONFIG_HOME/herdr-app or ~/.config/herdr-app):
 #   - copies every folder in herdr-app/mods/ into mods/ (only over folders it made itself,
 #     marked with a .herdr-chat file) and writes mods/chat/config.json
 #     (absolute paths of the host, node, hc and each agent it finds on PATH,
@@ -76,7 +76,7 @@ LINK="${HERDR_CHAT_LINK:-$ROOT}"
 # a clone runs the TypeScript itself (Node 22.18+).
 if [ -f "$ROOT/host/main.js" ]; then EXT=js; else EXT=ts; fi
 INSTALL_CMD="${HERDR_CHAT_INSTALL_CMD:-./install.sh}"
-APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+APP_HOME="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}"
 PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 STATE="$APP_HOME/data/herdr-chat"
 MARK=".herdr-chat"

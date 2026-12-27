@@ -57,6 +57,8 @@ import { Updater, quiet } from "./update.js";
 import { CodeView, OutputView, owners } from "./codeview.js";
 import { Viewer, readSvgSize } from "./viewer.js";
 import { TermBar } from "./termbar.js";
+import { inChatHeader } from "./pane-header.js";
+import { nativeHeaderKey } from "./launch-mode.js";
 import { DEFAULT_PROVIDER, MOD, PROVIDERS, PROVIDER_NAMES, alpha, baseName, hexId, homeRel, icon, message, monoFont, plural, relTime, spansText, skillsOf, uiScale, spinner, tildePath, typedText } from "./util.js";
 
 const COL_MAX = 800;
@@ -116,6 +118,7 @@ export default class HerdrChat extends View {
     this.outputViews = new Map(); // tool item id → {entity, src}: an open tool card's output (codeview.js OutputView)
     this.codeSel = new Map(); // view key ("<item>:<block>", "out:<tool id>") → its LineSelect (selection.js): the E2E's chat.codesel
     this.uid = `v${++VIEWS}`;
+    this.headerView = hexId(12); // a fresh token even after hot reload; shared state survives the view
     owners.set(this.uid, this);
     this.svgSizes = new Map(); // image path → {w, h} | null (loading)
     this.thumbsSeen = null; // debug only: image path → [[ms, w, h]…], the boxes its thumbnail was drawn at
@@ -338,12 +341,18 @@ export default class HerdrChat extends View {
     const pane = this.place?.pane;
     if (!pane || this.peekMode) return;
     const s = this.store.state;
-    const next = { chat: this.chat, provider: this.providerId(), name: this.providerName(), cwd: s.cwd || this.cwd || "",
+    const next = { chat: this.chat, view: this.headerView, provider: this.providerId(), name: this.providerName(), cwd: s.cwd || this.cwd || "",
       tui: !this.sub && s.capabilities?.tui !== false, status: s.dialog ? "blocked" : this.working() ? "working" : null };
     const key = `chat.header.${pane}`;
     const previous = shared(key);
     if (!previous || Object.keys(next).some((k) => previous[k] !== next[k])) setShared(key, next);
     this.headerPane = pane;
+  }
+
+  hasNativeHeader() {
+    if (!this.place?.pane) return false;
+    const shown = shared(nativeHeaderKey(this.place.pane));
+    return shown?.view === this.headerView && shown.layout === shared("layout");
   }
 
   hostPane() {
@@ -2395,6 +2404,7 @@ export default class HerdrChat extends View {
     this.leavingChat = true; // no layout write of this view's while its pane changes
     try {
       if (!canShelve()) throw new Error("the layout has no new-chat block (run the full installer)");
+      if (!this.hasNativeHeader()) throw new Error("the layout has no visible chat header to bring the session back");
       if (!place || this.placeFrom !== "doc") throw new Error("this chat's pane isn't known yet");
       run(`new-chat.tui:${place.tab}:${place.pane}:${terminal}:${encodeURIComponent(input ?? "")}`);
       await swapPane({ action: "tui", chat: this.chat, pane: place.pane, tab: place.tab, terminal });
@@ -2510,7 +2520,7 @@ export default class HerdrChat extends View {
   close() {
     if (this.viewer || this.termbar) return;
     const key = this.headerPane && `chat.header.${this.headerPane}`;
-    if (key && shared(key)?.chat === this.chat) setShared(key, null);
+    if (key && shared(key)?.view === this.headerView) setShared(key, null);
     owners.delete(this.uid);
     // A sub-agent's host is its parent's: closing its peek or its tab leaves it running.
     if (this.sub || this.conn.hostTerminal()?.parent) {
@@ -2866,7 +2876,7 @@ export default class HerdrChat extends View {
     let root = v_flex().id("herdr-chat").key_context("HerdrChat").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .on_size_change((sz, cx) => { this.heightPt = sz.height; if (Math.abs(sz.width - this.widthPt) > 0.5) { this.widthPt = sz.width; this.sized(this.width); cx.notify(); } })
       .on_drop((e, cx) => this.drop(e.paths ?? [], cx))
-      .children(this.sub ? [this.subBar(t)] : [])
+      .children(this.sub ? [this.subBar(t)] : this.hasNativeHeader() ? [] : [inChatHeader(this, t)])
       .children(banner ? [div().flex_none().pt(10).child(this.column(div().child(banner)))] : []);
     for (const a of Object.keys(SHORTCUTS)) root = root.on_action(actionName(a), (_e, cx) => this.shortcut(a, cx));
 

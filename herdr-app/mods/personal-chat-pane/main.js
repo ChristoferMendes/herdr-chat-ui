@@ -6,8 +6,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, terminals, theme, home, layout, shared } from "herdr";
-import { launchModeSwitch } from "./launch-mode.js";
+import { panes, props, run, terminals, theme, home, layout, setShared, shared } from "herdr";
+import { launchModeSwitch, nativeHeaderKey } from "./launch-mode.js";
 
 const CHAT_AGENTS = new Set(["pi", "claude", "codex", "agy", "omp", "devin"]);
 const COLORED = new Set(["claude", "codex", "agy"]);
@@ -40,7 +40,35 @@ function folder(cwd) {
 }
 
 export default class Pane extends View {
-  init() { this.hovered = false; this.confirm = 0; }
+  init() {
+    this.hovered = false;
+    this.confirm = 0;
+    this.drawn = false;
+    this.ack = null;
+    this.owner = `${Date.now()}-${Math.random()}`;
+  }
+
+  // A layout entry is not proof that Herdr actually drew this header. A fresh
+  // chat view keeps its own toolbar until this header has a nonzero size.
+  reportHeader(pane, view, cx) {
+    const layoutName = shared("layout");
+    const current = this.ack;
+    if (view ? current?.view === view && current.layout === layoutName : !current) return;
+    const key = nativeHeaderKey(pane);
+    const next = view ? { key, view, layout: layoutName, owner: this.owner } : null;
+    this.ack = next;
+    cx.timer.after(0, () => {
+      if (this.ack !== next) return;
+      if (next) setShared(key, next);
+      else if (shared(key)?.owner === this.owner) setShared(key, null);
+    });
+  }
+
+  close() {
+    const key = this.ack?.key;
+    this.ack = null;
+    if (key && shared(key)?.owner === this.owner) setShared(key, null);
+  }
 
   me() {
     return panes().find((p) => p.pane === props()?.pane);
@@ -95,7 +123,10 @@ export default class Pane extends View {
     const tui = Boolean(p.terminal && terminals().find((x) => x.address === p.terminal)?.labels?.["herdr-chat.tui"]);
     const busy = st === "working" || st === "blocked";
     const asking = tui && busy && Date.now() - this.confirm < 4000;
-    const bottom = paneFrame(layout())?.header?.position === "bottom";
+    const header = paneFrame(layout())?.header;
+    const bottom = header?.position === "bottom";
+    const showsChatControls = isChat && header?.reveal !== "hover";
+    this.reportHeader(pane, showsChatControls && this.drawn ? chat?.view : null, cx);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -107,6 +138,10 @@ export default class Pane extends View {
       .when(!bottom, el => el.border_b(1))
       .border_color(t.border)
       .text_size(12)
+      .on_size_change((size, cx) => {
+        const drawn = size.width > 0 && size.height > 0;
+        if (this.drawn !== drawn) { this.drawn = drawn; cx.notify(); }
+      })
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
@@ -121,8 +156,8 @@ export default class Pane extends View {
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
         .child(this.button(t, `ph-x-${pane}`, "close", isChat ? `chat.pane-exit:${pane}` : "pane.close", isChat ? undefined : { pane })))
       // Keep both controls at the end so the hover buttons don't move them.
-      .when((isChat || Boolean(p.terminal)) && !p.tab.includes("/"), el => el.child(launchModeSwitch(t, `ph-launch-mode-${pane}`)))
-      .when(Boolean(chat?.tui), (el) => el.child(this.toggle(t, pane, "tui", "terminal", "Terminal", `Continue this session in ${chat.name}'s terminal UI`,
+      .when((showsChatControls || Boolean(p.terminal)) && !p.tab?.includes("/"), el => el.child(launchModeSwitch(t, `ph-launch-mode-${pane}`)))
+      .when(showsChatControls && Boolean(chat?.tui), (el) => el.child(this.toggle(t, pane, "tui", "terminal", "Terminal", `Continue this session in ${chat.name}'s terminal UI`,
         () => { run("pane.focus", { pane }); run(`chat.pane-tui:${pane}`); })))
       .when(tui, (el) => el.child(this.toggle(t, pane, "chat", "message", asking ? "Stop the run and go back?" : "Chat", "Continue this session in the chat",
         (cx) => this.backToChat(p.terminal, busy, cx), asking ? t.blocked : t.muted)));

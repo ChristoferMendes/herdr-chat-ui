@@ -5,6 +5,7 @@ import { setShared, shared } from "herdr";
 // Herdr persists shared values in shared.json, also read by the optional shell hooks.
 const KEY = "herdr-chat.launch-mode";
 export const launchesInTerminal = () => shared(KEY) === "terminal";
+export const nativeHeaderKey = (pane) => `chat.native-header.${pane}`;
 
 export function launchModeSwitch(t, id) {
   const terminal = launchesInTerminal();

@@ -77,7 +77,9 @@ Quitting the app doesn't change the document, so the host keeps running.
 ## The default launch mode
 
 The launcher and the pane header save `herdr-chat.launch-mode` in Herdr's
-shared state (`shared.json`). Unset means Chat. In Terminal mode `new-chat.*`
+shared state (`shared.json`). Unset means Chat. A chat shows its own toolbar until the pane
+header reports that Herdr drew it for the current chat view. Layouts without
+that header can still change the default. In Terminal mode `new-chat.*`
 agent shortcuts and the integrated **+** menu start the agent with Herdr's
 normal terminal launch. The optional shell hooks read the same persisted
 choice and leave bare commands alone in Terminal mode. Explicit hand-offs
@@ -95,9 +97,9 @@ The host keeps running: it owns the hand-off (protocol.md "Hand-off watch").
 Herdr unmounts a hidden view, so the way back is `new-chat`'s always-on block
 (`TuiPanes`, `showChatAgain`): the header's **Chat**, Continue as chat on that
 terminal, or the TUI's end show the chat again. After an app or core restart it
-looks once for chats whose TUI is gone. In a layout without that block, or when
-the document can't be switched, the TUI opens in a dialog, as `/login` and the
-other short utilities always do.
+looks once for chats whose TUI is gone. Without that block or a visible chat
+header to switch back, or when the document can't be switched, the TUI opens
+in a dialog, as `/login` and the other short utilities always do.
 
 ## Sub-agent chats
 

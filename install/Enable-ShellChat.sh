@@ -5,7 +5,7 @@ case ${HC_TERMINAL_ID-} in t[0-9a-z]*) ;; *) return 0 ;; esac
 
 _herdr_chat_open_from_shell() {
   [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || return 1
-  local dir="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/data/herdr-chat"
+  local dir="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/data/herdr-chat"
   if [ -r "$dir/run-shell-chat.sh" ]; then
     /bin/sh "$dir/run-shell-chat.sh" "$1" "$HC_TERMINAL_ID" "$PWD"
   elif [ -r "$dir/shell-chat.mjs" ]; then

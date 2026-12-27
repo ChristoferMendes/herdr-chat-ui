@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.11.2](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.11.2)
+
+- The chat shows its own toolbar with the **Chat / Terminal** switch if Herdr does not draw a chat-aware pane header. In that case the **Terminal** button opens a dialog with a way back to the chat.
+- Resolve the installation folder the same way as Herdr when `XDG_CONFIG_HOME` is set.
+
 ## [0.11.1](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.11.1)
 
 - The installer now enables the chat pane header and its **Chat / Terminal** switch on standard Herdr layouts, including single-pane tabs on macOS. Custom headers are left alone.

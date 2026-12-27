@@ -36,7 +36,7 @@ export type SubagentPlan = {
 };
 
 export function appHomeOf(env: NodeJS.ProcessEnv, home: string): string {
-  return env.HERDR_APP_HOME || join(home, ".config", "herdr-app");
+  return env.HERDR_APP_HOME || join(env.XDG_CONFIG_HOME || join(home, ".config"), "herdr-app");
 }
 
 export const newChatId = (): string => `c-${randomBytes(4).toString("hex")}`;

@@ -186,6 +186,10 @@ test("macOS profile install appends one scoped hook and uninstall restores the u
   assert.equal(installed.match(/>>> Herdr Chat UI >>>/g).length, 1);
   assert.match(configure(options, true)[0], /already configured/);
   assert.equal(await readFile(profile, "utf8"), installed);
+  assert.match(installed, /XDG_CONFIG_HOME/);
+  const old = installed.replaceAll('${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app', '$HOME/.config/herdr-app');
+  assert.equal(editProfile(old, true), installed, "upgrade the stock loader without duplicating the block");
+  assert.equal(editProfile(old, false), before, "uninstall also removes the older unedited loader");
   if (process.platform !== "win32") assert.equal((await stat(profile)).mode & 0o777, 0o600);
   configure(options, false);
   assert.equal(await readFile(profile, "utf8"), before);

@@ -9,6 +9,10 @@ by() { app status | jq -r "$1"; }
 wait_for() { for _ in $(seq 100); do "$@" && return 0; sleep .1; done; return 1; }
 fail() { app shot /home/box/out/fail.png >/dev/null || true; echo "FAIL: $*"; exit 1; }
 mode_is() { [ "$(jq -r '.["herdr-chat.launch-mode"]' "$HERDR_APP_HOME/shared.json")" = "$1" ]; }
+native_header() {
+  jq -e --arg p "$1" '.["chat.native-header." + $p].view as $view | $view != null and $view == .["chat.header." + $p].view' \
+    "$HERDR_APP_HOME/shared.json" >/dev/null
+}
 other_tab() { [ "$(by '.tab')" != "$1" ]; }
 active_terminal() { app ls | jq -er '.spaces[] | select(.active) | .tabs[] | select(.active) | .terminals[0].terminal'; }
 chat_in_pane() {
@@ -36,6 +40,7 @@ case ${1:?setup, play or check} in
     wait_for chat_in_pane "$(<"$S/chat-pane")"
     ;;
   play)
+    wait_for native_header "$(<"$S/chat-pane")" || fail "the native header didn't replace the chat's fallback toolbar"
     app click 1130 62
     wait_for mode_is terminal || fail "clicking the switch did not select Terminal"
     [ "$(by '.tab')" = "$(<"$S/chat-tab")" ] && chat_in_pane "$(<"$S/chat-pane")" || fail "changing the default replaced the open chat"
