@@ -2,8 +2,8 @@
 //
 // As an overlay (`mod.open:new-chat`, the "open" key: cmd-i): the agents that are
 // installed (Pi, Claude Code, Codex, Antigravity, omp, Devin: knownAgents; until it answers, its last
-// answer, else every one), then Terminal. A new tab with the chat (mod chat, props {chat,
-// cwd, provider}), or a shell, for the focused terminal's folder (else the space's). Keys:
+// answer, else every one), then Terminal. Agents open as chat or in their own terminal UI,
+// according to the launch switch. The Terminal row always opens a plain shell. Keys:
 // p / c / x / a / o / d / t pick (the launcher has no text field, so letters are always picks),
 // 1–7 the rows as numbered on screen, ↑↓ move, Enter opens the selected one (the last
 // choice, kept in <appHome>/data/herdr-chat/launcher.json), Esc closes. The dialog
@@ -13,8 +13,8 @@
 // install/layout.ts): always on screen at no size, so it takes the commands a
 // key or another mod runs while no launcher is open:
 // - `new-chat.open`: the launcher (as mod.open:new-chat; again: closes it);
-// - `new-chat.pi`, `new-chat.claude`, `new-chat.codex`, `new-chat.agy`, `new-chat.omp`, `new-chat.devin`: that agent's chat, in a new tab
-//   (not in another machine's space or terminal: it says so); `new-chat.terminal`: a shell tab;
+// - `new-chat.pi`, `new-chat.claude`, `new-chat.codex`, `new-chat.agy`, `new-chat.omp`, `new-chat.devin`: start that agent in a new tab
+//   (chat or terminal, according to the same switch); `new-chat.terminal`: a shell tab;
 // - `new-chat.continue:<terminal>`: chat-menu's Continue as chat (an agent's
 //   TUI handed over to a chat on its session, see continueAsChat);
 //   `new-chat.continue`: the same on the focused terminal (the "continue" key); on the terminal
@@ -35,6 +35,7 @@ import * as fs from "fs/promises";
 import { randomBytes, randomUUID } from "crypto";
 import os from "os";
 import { UpdateQuestion, checkHosts, checkRelease, checkRunning } from "./update.js";
+import { launchModeSwitch, launchesInTerminal } from "./launch-mode.js";
 
 // `n` random hex digits (chat's util.js has the same: mods can't import each other). Buffer.toString("hex") comes back empty in the app's runtime on Windows (Herdr 0.1.18):
 // randomUUID there, else Math.random (ids, not secrets).
@@ -64,21 +65,28 @@ const PREFS = () => `${appHome()}/data/herdr-chat/launcher.json`;
 // knownAgents' last answer (agent id → installed), so a launcher opens with the right rows.
 const INSTALLED_CACHE = "new-chat.installed";
 
-const openChoice = (c) => (c.isTerminal ? openTerminal() : openChat(c.id));
-const failTitle = (c) => (c?.isTerminal ? "New terminal" : "New chat");
+const openChoice = (c) => c.isTerminal || launchesInTerminal() ? openTerminal(c) : openChat(c.id);
+const failTitle = (c) => c?.isTerminal || (c && launchesInTerminal()) ? "New terminal" : "New chat";
 
 async function rememberLast(id) {
   await fs.mkdir(`${appHome()}/data/herdr-chat`, { recursive: true });
   await fs.writeFile(PREFS(), JSON.stringify({ last: id }));
 }
 
-/** A shell in a new tab (the default shell, as Herdr's own new tab), in the focused terminal's folder (else the space's). */
-async function openTerminal() {
+/** A new Herdr terminal running the chosen agent, or a plain shell for the Terminal row. */
+async function openTerminal(choice) {
   const f = focused();
-  const space = spaces().find((s) => s.id === f?.space);
-  const folder = f?.cwd || space?.folder || null;
-  run("tab.new", { ...(space ? { space: space.id } : {}), ...(folder ? { folder } : {}) });
-  await rememberLast("terminal");
+  const space = spaces().find((s) => s.id === f?.space) ?? spaces().find((s) => s.active);
+  const folder = f?.cwd || space?.folder;
+  let argv;
+  if (!choice.isTerminal) {
+    const known = await knownAgents({ on: space?.machine ?? null });
+    const agent = known.find((a) => a.installed && HERDR_AGENTS[a.key] === choice.id);
+    if (!agent?.run?.length) throw new Error(`${choice.label} is not available in this space.`);
+    argv = agent.run;
+  }
+  run("tab.new", { ...(space ? { space: space.id } : {}), ...(folder ? { folder } : {}), ...(argv ? { argv } : {}) });
+  await rememberLast(choice.id);
 }
 
 /** A chat with `provider` in a new tab, in the focused terminal's folder (else the space's). */
@@ -615,7 +623,9 @@ export default class NewChat extends View {
     const letters = list.map((c) => c.letter.toUpperCase()).join(" ");
     return v_flex().id("launcher").w_full().min_h(0).p(8).gap(2).bg(t.popover).text_color(t.foreground)
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .child(div().px(8).pt(4).pb(6).text_size(11.5).text_color(t.dim).child("New chat"))
+      .child(h_flex().px(5).pb(4).items_center().justify_between()
+        .child(div().text_size(11.5).text_color(t.dim).child("Start an agent"))
+        .child(launchModeSwitch(t, "launcher-launch-mode")))
       .children(list.map((c, i) => h_flex().id(`choice-${c.id}`).h(36).px(10).gap(10).items_center().rounded(8).cursor_pointer()
         .when(i === sel, (e) => e.bg(t.selected))
         .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(i, cx))

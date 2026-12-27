@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.11.0](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.11.0)
+
+- Set **Chat** or **Terminal** as the default for new agents from the pane header or agent launcher. The choice is saved across restarts and applies to the integrated **+** menu, agent shortcuts, and bare commands with the optional shell hook. Open sessions stay as they are.
+
 ## [0.10.0](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.10.0)
 
 - Write to the agent at any moment while it works. Enter sends for its next step; Claude Code and Devin read it at once and leave their running command in the background, and omp takes messages mid-run. Enter again, **Send now** or Ctrl+Enter (⌘Enter on macOS) interrupts the agent for the message, on every agent; follow-ups stay queued.

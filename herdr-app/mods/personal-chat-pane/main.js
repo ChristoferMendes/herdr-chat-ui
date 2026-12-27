@@ -7,6 +7,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, terminals, theme, home, layout, shared } from "herdr";
+import { launchModeSwitch } from "./launch-mode.js";
 
 const CHAT_AGENTS = new Set(["pi", "claude", "codex", "agy", "omp", "devin"]);
 const COLORED = new Set(["claude", "codex", "agy"]);
@@ -119,7 +120,8 @@ export default class Pane extends View {
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
         .child(this.button(t, `ph-x-${pane}`, "close", isChat ? `chat.pane-exit:${pane}` : "pane.close", isChat ? undefined : { pane })))
-      // Last, so the buttons that come with the pointer don't move it.
+      // Keep both controls at the end so the hover buttons don't move them.
+      .when((isChat || Boolean(p.terminal)) && !p.tab.includes("/"), el => el.child(launchModeSwitch(t, `ph-launch-mode-${pane}`)))
       .when(Boolean(chat?.tui), (el) => el.child(this.toggle(t, pane, "tui", "terminal", "Terminal", `Continue this session in ${chat.name}'s terminal UI`,
         () => { run("pane.focus", { pane }); run(`chat.pane-tui:${pane}`); })))
       .when(tui, (el) => el.child(this.toggle(t, pane, "chat", "message", asking ? "Stop the run and go back?" : "Chat", "Continue this session in the chat",

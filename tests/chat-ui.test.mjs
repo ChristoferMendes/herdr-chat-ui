@@ -155,15 +155,19 @@ test("install enables direct chat in supported shipped tab bars, leaves custom t
   const source = 'const startAgent = agent => run("tab.new", { space: space?.id, argv: agent.run });';
   const menu = chatNewMenu({ "main.js": source });
   assert.equal(menu.ok, true);
-  const call = new Function("space", "run", "agent", `${menu.files["main.js"]}\nstartAgent(agent);`);
+  const patched = menu.files["main.js"].replace(/^import .* from "herdr";$/m, "");
+  const call = new Function("space", "run", "agent", "herdrChatShared", `${patched}\nstartAgent(agent);`);
   const pi = { key: "pi", run: ["pi"] };
   const cli = { key: "else", run: ["something"] };
   const results = [];
   const run = (...args) => results.push(args);
-  call({ id: "local" }, run, pi);
-  call({ id: "remote", machine: "remote" }, run, pi);
-  call({ id: "local" }, run, cli);
-  assert.deepEqual(results, [["new-chat.pi"], ["tab.new", { space: "remote", argv: pi.run }], ["tab.new", { space: "local", argv: cli.run }]]);
+  const unset = () => undefined;
+  call({ id: "local" }, run, pi, unset);
+  call({ id: "local" }, run, pi, (key) => key === "herdr-chat.launch-mode" ? "terminal" : undefined);
+  call({ id: "remote", machine: "remote" }, run, pi, unset);
+  call({ id: "local" }, run, cli, unset);
+  assert.deepEqual(results, [["new-chat.pi"], ["tab.new", { space: "local", argv: pi.run }],
+    ["tab.new", { space: "remote", argv: pi.run }], ["tab.new", { space: "local", argv: cli.run }]]);
 });
 
 test("macOS profile install appends one scoped hook and uninstall restores the user's file", async (t) => {
@@ -207,6 +211,8 @@ test("shell launch requires a local terminal and controller, and keeps the encod
   const status = { floats: { "new-chat-commands": {} } };
   const cwd = join(tmpdir(), "project A: café");
   assert.equal(shellCommand("pi", "t12", cwd, status), `new-chat.shell-live:pi:t12:${encodeURIComponent(cwd)}`);
+  assert.equal(shellCommand("pi", "t12", cwd, status, "terminal"), null);
+  assert.equal(shellCommand("pi", "t12", cwd, status, "chat"), `new-chat.shell-live:pi:t12:${encodeURIComponent(cwd)}`);
   assert.equal(shellCommand("pi", "remote/t12", cwd, status), null);
   assert.equal(shellCommand("pi", "t12", cwd, {}), null);
 });

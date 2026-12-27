@@ -203,10 +203,15 @@ Optional layout header: set `pane.header.content.mod` to `personal-chat-pane` in
 (or `/tui`) continues the session in the agent's own terminal UI, in the same pane;
 **Chat**, in the same spot, brings the chat back. Quitting the terminal UI does too.
 
+The **Default: Chat / Terminal** switch in that header and in the agent launcher
+saves how new agents open in Herdr. It applies to the integrated **+** menu, agent
+shortcuts, and bare agent commands when the shell hook is enabled. It doesn't
+switch open sessions: use **Terminal**, **Chat**, or **Continue as chat** for those.
+
 On macOS, a full install adds a removable block to the current Bash or Zsh
 startup profile. Open a new Herdr terminal after installation: a bare `pi`,
 `claude`, or other supported agent name switches that pane to chat before the
-terminal UI starts. `Ctrl+D` restores the same shell. Commands with arguments,
+terminal UI starts when Chat is the default. `Ctrl+D` restores the same shell. Commands with arguments,
 existing aliases/functions, and shells outside Herdr keep their original behavior.
 Use `--no-shell-chat` to skip or remove the block. On Linux the block is opt-in
 with `--shell-chat`. On PowerShell, optionally dot-source

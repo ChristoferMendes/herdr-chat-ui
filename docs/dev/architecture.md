@@ -44,7 +44,7 @@ Herdr tab
 | Mod | What it does |
 |---|---|
 | `chat` | The chat itself. Only draws and sends ops; slow work goes through the host. Its keys: [`herdr-app/mods/chat/KEYS.md`](../../herdr-app/mods/chat/KEYS.md) |
-| `new-chat` | The launcher (⌘I) and the `new-chat.*` commands. An empty block of it floats in the layout, so those commands reach it. It also asks about updates: a new release, and restarting chats whose host is older than the install (protocol.md v3.5) |
+| `new-chat` | The launcher (⌘I) and the `new-chat.*` commands. An empty block of it floats in the layout, so those commands reach it. The launcher and `personal-chat-pane` share a switch for the default launch mode. It also asks about updates: a new release, and restarting chats whose host is older than the install (protocol.md v3.5) |
 | `chat-agents` | An install-time copy of Herdr's agents list (the `agents` mod, before Herdr 0.1.19): a click on a chat sub-agent opens its chat, and a chat's agent shows as focused while the chat has the keyboard. While a chat's session is open in its terminal UI, only that one is listed |
 | `chat-side` | The same changes on an install-time copy of the agents part of Herdr's `sheet-side` sidebar (Herdr 0.1.19+). Only the sidebar's agents block shows it; its other parts stay `sheet-side` |
 | `chat-menu` | An install-time copy of Herdr's right-click menu: Open as chat, Continue as chat |
@@ -73,6 +73,15 @@ Closing the chat's pane closes the tab: the host watches the layout document
 on herdr-core's event stream and, once its chat's pane is gone, closes its
 own pane and exits ([`host/panewatch.ts`](../../host/panewatch.ts)).
 Quitting the app doesn't change the document, so the host keeps running.
+
+## The default launch mode
+
+The launcher and the pane header save `herdr-chat.launch-mode` in Herdr's
+shared state (`shared.json`). Unset means Chat. In Terminal mode `new-chat.*`
+agent shortcuts and the integrated **+** menu start the agent with Herdr's
+normal terminal launch. The optional shell hooks read the same persisted
+choice and leave bare commands alone in Terminal mode. Explicit hand-offs
+between chat and terminal don't read or change this preference.
 
 ## The terminal UI in the chat's pane
 

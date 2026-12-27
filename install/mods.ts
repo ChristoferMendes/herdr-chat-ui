@@ -22,7 +22,8 @@ type Shipped = Record<string, string>;
 
 const HEADER = (from: string) => `// Herdr's shipped ${from}, copied by herdr-chat's install.sh. Don't edit: the next install replaces it.\n`;
 const DEFAULT_VIEW = /^export default class \w+ extends View\b/m;
-const RULES = join(dirname(fileURLToPath(import.meta.url)), "..", "herdr-app", "mods", "chat-rules.js");
+const MODS = join(dirname(fileURLToPath(import.meta.url)), "..", "herdr-app", "mods");
+const RULES = join(MODS, "chat-rules.js");
 
 // The body of method `name` (from its line to the next method at the same indent).
 function methodBody(src: string, name: string): string | null {
@@ -100,11 +101,11 @@ export function chatNewMenu(files: Shipped): Base {
   if ([...src.matchAll(START_AGENT)].length !== 1) return { ok: false, why: "new-menu's Start an agent action has changed" };
   const patch = `const chatProviders = new Map([["pi", "pi"], ["claude", "claude"], ["claude-code", "claude"], ["codex", "codex"], ["agy", "agy"], ["antigravity", "agy"], ["omp", "omp"], ["oh-my-pi", "omp"], ["devin", "devin"]]);
     const startAgent = agent => {
-      const id = !space?.machine && chatProviders.get(agent.key);
+      const id = !space?.machine && herdrChatShared("herdr-chat.launch-mode") !== "terminal" && chatProviders.get(agent.key);
       if (id) run("new-chat." + id);
       else run("tab.new", { space: space?.id, argv: agent.run });
     };`;
-  return withMain(files, "new-menu", src.replace(START_AGENT, patch));
+  return withMain(files, "new-menu", 'import { shared as herdrChatShared } from "herdr";\n' + src.replace(START_AGENT, patch));
 }
 
 export function chatTabs(shipped: string, files: Shipped): Base {
@@ -140,6 +141,10 @@ function readShipped(dir: string): Shipped {
  *  (this Herdr ships no such mod) or why not, per mod. */
 export function writeBases(shippedDir: string, stageDir: string, rules = RULES): Record<string, string> {
   const out: Record<string, string> = {};
+  const header = join(stageDir, "personal-chat-pane");
+  if (existsSync(header)) {
+    writeFileSync(join(header, "launch-mode.js"), readFileSync(join(MODS, "new-chat", "launch-mode.js")));
+  }
   const started = BASES.some((b) => existsSync(join(shippedDir, b.shipped, "main.js")));
   for (const b of BASES) {
     if ("requires" in b && out[b.requires] !== "ok") {
