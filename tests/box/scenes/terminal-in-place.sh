@@ -39,9 +39,7 @@ SH
     chmod +x $S/tui
     jq --arg t $S/tui '.pi.tui=[$t]' "$STATE/settings.json" >$S/s.json && cp $S/s.json "$STATE/settings.json"
     [ -f "$HERDR_APP_HOME/layouts/tui-scene.json" ] || { app do layout.clone '{"name":"main","as":"tui-scene"}' >/dev/null; sleep .5; }
-    l="$HERDR_APP_HOME/layouts/tui-scene.json"
-    jq '(..|objects|select(.header?.content?.mod=="sheet-pane").header) |= {content:{mod:"personal-chat-pane"},height:32}' "$l" >$S/l.json && cp $S/l.json "$l"
-    # As install.sh: new-chat's always-on block, the chat's agents list.
+    # As install.sh: add the chat's pane header, agents list and always-on block.
     node "$REPO/install/layout.ts" install "$HERDR_APP_HOME" --app "$APP" >/dev/null
     sleep 1
     app chat tools session >$S/chat

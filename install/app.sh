@@ -41,8 +41,9 @@
 #     a clone): its agents block shows chat-agents, or chat-side where it's
 #     sheet-side's agents part (a chat sub-agent's click opens the chat, a
 #     focused chat's agent is highlighted), its root terminal_menu is chat-menu (Open as chat,
-#     Continue as chat), its floating list gets an empty new-chat block (the
-#     new-chat.* commands); recorded in data/herdr-chat/install-layout.json.
+#     Continue as chat), and its floating list gets an empty new-chat block (the
+#     new-chat.* commands). Its active tab gets the chat header unless it uses
+#     a custom header. Layout changes are undone on uninstall.
 #     A slot another plugin holds is left to it, with what that costs
 #   - the keys into keys.json's global section (install/keys.ts), the file
 #     rewritten only if unchanged since it was read; recorded in

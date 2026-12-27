@@ -54,6 +54,8 @@ test("layout: the personal layout on screen gets the chat agents list and menu; 
   const l = JSON.parse(read(h, "main-mods"));
   assert.deepEqual(find(l, "agents").content, { mod: "chat-agents", props: { replaces: { mod: "agents" } } });
   assert.equal(l.terminal_menu, "chat-menu");
+  assert.equal(find(l, "main").content.pane.header.content.mod, "personal-chat-pane", "a layout without a header gets the chat header");
+  assert.equal(find(l, "main").content.pane.lone, true);
   // new-chat's always-shown copy (the new-chat.* commands) after the person's own floating blocks.
   assert.deepEqual(l.floating, [...personal().floating, { id: "new-chat-commands", edge: "bottom", align: "start", content: { mod: "new-chat", props: { role: "commands" } } }]);
   assert.equal(read(h, "main"), shippedBefore, "Herdr's own layout is never edited");
@@ -77,10 +79,38 @@ test("layout: a layout with no floating list gets one for new-chat's copy, and l
   assert.equal(read(h, "main-mods"), before);
 });
 
-test("layout: another mod in the agents block (found by its id) and another terminal_menu stay theirs, through install and uninstall", () => {
+test("layout: a native pane header gets the launch switch without losing its frame settings", () => {
+  const mine = personal();
+  const frame = find(mine, "main").content.pane;
+  frame.lone = false;
+  frame.header = { content: { mod: "sheet-pane", props: { sample: true } }, height: 32, position: "top", program_background: true };
+  const h = home("work", { work: mine });
+  const before = read(h, "work");
+  assert.match(run("install", h), /pane header shows the Chat \/ Terminal launch switch/);
+  const active = find(JSON.parse(read(h, "work")), "main").content.pane;
+  assert.equal(active.header.content.mod, "personal-chat-pane");
+  assert.deepEqual({ ...active.header, content: frame.header.content }, frame.header);
+  assert.equal(active.lone, true);
+  run("uninstall", h);
+  assert.equal(read(h, "work"), before);
+});
+
+test("layout: uninstall removes a pane frame added only to show the chat header", () => {
+  const mine = personal();
+  delete find(mine, "main").content.pane;
+  const h = home("work", { work: mine });
+  const before = read(h, "work");
+  run("install", h);
+  assert.equal(find(JSON.parse(read(h, "work")), "main").content.pane.header.content.mod, "personal-chat-pane");
+  run("uninstall", h);
+  assert.equal(read(h, "work"), before);
+});
+
+test("layout: custom agents, menu and pane header stay theirs, through install and uninstall", () => {
   const mine = personal();
   (mine as any).terminal_menu = "my-menu";
   find(mine, "agents").content = { mod: "gitview-agents" }; // not the agents list any more
+  find(mine, "main").content.pane.header = { content: { mod: "my-pane" }, height: 24 };
   const h = home("main-mods", { "main-mods": mine });
   const before = read(h, "main-mods");
   const out = run("install", h);
@@ -519,10 +549,11 @@ test("install.sh: --no-subagents writes no templates and no notes; a plain insta
 
 // --- slots another plugin holds: install/layout.ts ----------------------------------------
 // A layout where another plugin (here gitview-agents, gitview's convention: what it replaced in
-// props.replaces) holds the agents block, and another mod is the right-click menu.
+// props.replaces) holds the agents block, with custom menu and pane header mods.
 const theirs = () => {
   const l: any = personal();
   l.terminal_menu = "other-menu";
+  find(l, "main").content.pane.header = { content: { mod: "other-pane" }, height: 30 };
   find(l, "agents").content = { mod: "other-agents", props: { replaces: { mod: "agents" }, sort: "name" } };
   return l;
 };

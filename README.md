@@ -198,10 +198,10 @@ Drafts use Herdr's local mod storage and are not shared with the agent; simply c
 or send the draft to remove it. An image pasted just before a reload can only be
 restored once its attachment file exists; the text is stored on each edit.
 
-Optional layout header: set `pane.header.content.mod` to `personal-chat-pane` in
-**your own** layout for a compact chat-aware pane header. Its **Terminal** button
-(or `/tui`) continues the session in the agent's own terminal UI, in the same pane;
-**Chat**, in the same spot, brings the chat back. Quitting the terminal UI does too.
+The full installer enables the chat's pane header in your layout, including on
+single-pane tabs. It leaves custom header mods alone. The header's **Terminal**
+button (or `/tui`) continues the session in the agent's terminal UI in the same
+pane. **Chat** brings the chat back, as does quitting the terminal UI.
 
 The **Default: Chat / Terminal** switch in that header and in the agent launcher
 saves how new agents open in Herdr. It applies to the integrated **+** menu, agent
@@ -221,8 +221,8 @@ When a chat was opened separately, Ctrl+D returns to an idle shell or starts
 one in the chat's folder. It does not switch to an agent's terminal UI. Use
 `/tui` if you want to open the conversation in the agent's terminal interface.
 
-Run the full installer (not `--mods-only`) after an upgrade to enable the **+**
-menu and the chat-scoped Ctrl+D binding. The **+** integration uses the shipped
+Run the full installer (not `--mods-only`) after an upgrade to enable the pane
+header, the **+** menu and the chat-scoped Ctrl+D binding. The **+** integration uses the shipped
 Herdr tab bars as a base and leaves custom tab bars alone.
 
 ## Limitations

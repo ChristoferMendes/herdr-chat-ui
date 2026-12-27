@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Switch the default in a chat header, then launch agents from the + menu,
-# the launcher, and a shell with the installed hook. Existing chats stay open.
+# Start on the stock Herdr layout and run the installer. Its chat header must
+# be there without any manual layout edits. Test the + menu, launcher and shell hook.
 set -euo pipefail
 app() { /opt/box/app.sh "$@"; }
 . /home/box/live/env
@@ -26,9 +26,6 @@ case ${1:?setup, play or check} in
     printf '#!/usr/bin/env bash\nif [ "$1" = --mode ]; then exec node %q "$@"; fi\nprintf "\\nPI TERMINAL UI\\n"\nread -r line\n' \
       "$REPO/tests/fake-pi/fake-pi.mjs" >"$BASE/chat-ui-bin/pi"
     chmod +x "$BASE/chat-ui-bin/pi"
-    l="$HERDR_APP_HOME/layouts/$(by '.layout').json"
-    jq '(.. | objects | select(.content?.tab == "active").content.pane) += {lone:true,header:{content:{mod:"personal-chat-pane"},height:32}}' "$l" >"$S/layout.json"
-    cp "$S/layout.json" "$l"
     printf -v init 'export PATH=%q:"$PATH" HERDR_APP_HOME=%q; exec bash --rcfile %q -i' \
       "$BASE/chat-ui-bin" "$HERDR_APP_HOME" "$BASE/shell-profile/.bashrc"
     app type "$init"; app key Return
@@ -52,7 +49,7 @@ case ${1:?setup, play or check} in
     touch "$S/played"
     ;;
   check)
-    [ -f "$S/played" ] || fail "the switch and + menu did not open Pi in Terminal mode"
+    [ -f "$S/played" ] || fail "the switch and + menu did not open an agent in Terminal mode"
     app restart
     tab=$(by '.tab')
     app do mod.open --name new-chat >/dev/null

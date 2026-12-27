@@ -9,7 +9,8 @@
 // person's one copy of the shipped one on screen, else a fresh clone
 // (`layout.clone`, which also switches to it). Uninstall undoes exactly these
 // edits in every personal layout: the agents slot gets back what it showed
-// (kept in its `props.replaces`), terminal_menu what it was (the record).
+// (kept in its `props.replaces`), terminal_menu what it was (the record),
+// and active tab frames their original pane header (or none).
 // A slot another plugin holds (the agents block showing another mod, a
 // terminal_menu that isn't Herdr's `menu`) is left to it and named, unless
 // --take-agents-slot / --take-menu: then it's taken and uninstall gives back
@@ -38,6 +39,8 @@ const SLOTS = [
 const ours = (c: Json) => SLOTS.some((s) => c?.mod === s.mod);
 export const MENU_MOD = "chat-menu";
 const TAB_MODS = [["sheet-tabs", "chat-sheet-tabs"], ["tabs", "chat-tabs"]] as const;
+const HEADER_MOD = "personal-chat-pane";
+const BUILTIN_HEADERS = new Set(["sheet-pane", "pane", "terminals-pane"]);
 type ChatTabs = Partial<Record<(typeof TAB_MODS)[number][1], boolean>>;
 export const COMMANDS = { id: "new-chat-commands", edge: "bottom", align: "start", content: { mod: "new-chat", props: { role: "commands" } } };
 const isCommands = (f: Json) => f?.id === COMMANDS.id && f?.content?.mod === "new-chat" && f?.content?.props?.role === "commands";
@@ -53,6 +56,7 @@ export type Patched = {
   /** The layout had no `floating` list before (uninstall then takes the empty list out). */
   floatingAdded?: boolean;
   tabsChanged?: boolean;
+  headerChanged?: boolean;
 };
 
 function walk(n: Json, fn: (n: Json) => void): void {
@@ -61,7 +65,39 @@ function walk(n: Json, fn: (n: Json) => void): void {
   for (const c of n.children ?? []) walk(c, fn);
 }
 
-/** Pure: point the agents slot and terminal_menu at ours; another plugin's only with `take`. `menuWas`: terminal_menu before (null: unset). */
+// Keep the undo on the header itself so it stays with the layout if it is
+// renamed or cloned. Only replace Herdr's normal headers, not custom ones.
+function installHeader(content: Json): boolean {
+  if (content?.tab !== "active" || content.pane === null || content.pane?.header === null) return false;
+  const pane = content.pane ?? {};
+  const header = pane.header;
+  if (header && !BUILTIN_HEADERS.has(header.content?.mod)) return false;
+  const restore = {
+    ...(header ? { content: header.content } : {}),
+    ...(content.pane === undefined ? { addedPane: true } : {}),
+    ...(pane.lone !== true ? { loneWas: pane.lone === undefined ? "unset" : pane.lone } : {}),
+  };
+  content.pane = pane;
+  pane.lone = true; // there must be a header even on a tab with just one visible pane
+  pane.header = { ...(header ?? { height: 32 }), content: { mod: HEADER_MOD, props: { herdrChatHeader: restore } } };
+  return true;
+}
+
+function restoreHeader(content: Json): boolean {
+  const pane = content?.pane, header = pane?.header;
+  const undo = header?.content?.mod === HEADER_MOD && header.content.props?.herdrChatHeader;
+  if (!undo) return false;
+  if (undo.content) header.content = undo.content;
+  else delete pane.header;
+  if (undo.loneWas !== undefined && pane.lone === true) {
+    if (undo.loneWas === "unset") delete pane.lone;
+    else pane.lone = undo.loneWas;
+  }
+  if (undo.addedPane && Object.keys(pane).length === 0) delete content.pane;
+  return true;
+}
+
+/** Pure: install the chat's layout integrations, leaving custom slots alone unless `take` is set. */
 export function patchLayout(layout: Json, want: { agents: boolean; side?: boolean; menu: boolean; commands?: boolean; tabs?: ChatTabs; take?: { agents?: boolean; menu?: boolean } }): Patched {
   const out: Patched = { agents: "skipped", menu: "skipped", commands: "skipped" };
   const wanted = SLOTS.filter((s) => (s.want === "agents" ? want.agents : want.side));
@@ -112,9 +148,10 @@ export function patchLayout(layout: Json, want: { agents: boolean; side?: boolea
       out.commands = "changed";
     }
   }
-  if (want.commands && want.tabs) walk(layout, (n) => {
+  if (want.commands) walk(layout, (n) => {
     const slot = TAB_MODS.find(([builtin, chat]) => n.content?.mod === builtin && want.tabs?.[chat]);
     if (slot) { n.content.mod = slot[1]; out.tabsChanged = true; }
+    if (installHeader(n.content)) out.headerChanged = true;
   });
   return out;
 }
@@ -130,6 +167,7 @@ export function restoreLayout(layout: Json, menuWas?: string | null, floatingAdd
     }
     const slot = TAB_MODS.find(([, chat]) => n.content?.mod === chat);
     if (slot) { n.content.mod = slot[0]; changed = true; }
+    if (restoreHeader(n.content)) changed = true;
   });
   if (layout.terminal_menu === MENU_MOD) {
     if (menuWas) layout.terminal_menu = menuWas;
@@ -217,7 +255,7 @@ export function install(home: string, o: { app: string | null; agents: boolean; 
   let r: Patched = { agents: "skipped", menu: "skipped", commands: "skipped" };
   editJson(join(home, "layouts", `${name}.json`), (l) => {
     r = patchLayout(l, { agents: o.agents, side: o.side ?? true, menu: o.menu, commands: o.commands ?? true, tabs: o.tabs, take: o.take });
-    return r.agents === "changed" || r.menu === "changed" || r.commands === "changed" || r.tabsChanged === true;
+    return r.agents === "changed" || r.menu === "changed" || r.commands === "changed" || r.tabsChanged === true || r.headerChanged === true;
   });
   if (r.menu === "changed" || r.commands === "changed") {
     const rec = readRecord(o.record);
@@ -252,7 +290,8 @@ export function install(home: string, o: { app: string | null; agents: boolean; 
   }[r.menu];
   const commands = { changed: "new-chat's keys work (a new-chat copy in its floating list)", already: "new-chat's keys already work", skipped: "" }[r.commands];
   say.push(`layout ${name}: ${agents}; ${menu}${commands ? `; ${commands}` : ""}`);
-  if (r.tabsChanged) say.push(`layout ${name}: the + menu starts supported local agents as chats`);
+  if (r.tabsChanged) say.push(`layout ${name}: the + menu uses the chat's launch preference for supported local agents`);
+  if (r.headerChanged) say.push(`layout ${name}: the pane header shows the Chat / Terminal launch switch`);
   if (r.agents === "taken") say.push(`layout ${name}: the agents block shows ${r.agentsHolder} (another plugin's): left to it, so a chat sub-agent's row opens Herdr's peek, not the chat. To take it: ./install.sh --take-agents-slot (uninstall gives it back)`);
   if (r.menu === "taken") say.push(`layout ${name}: terminal_menu is ${r.menuHolder} (another plugin's): left to it, so right-click has no Open as chat or Continue as chat. To take it: ./install.sh --take-menu (uninstall gives it back)`);
   return say;

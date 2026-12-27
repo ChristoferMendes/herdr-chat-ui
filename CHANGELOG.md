@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.11.1](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.11.1)
+
+- The installer now enables the chat pane header and its **Chat / Terminal** switch on standard Herdr layouts, including single-pane tabs on macOS. Custom headers are left alone.
+
 ## [0.11.0](https://github.com/ChristoferMendes/herdr-chat-ui/releases/tag/v0.11.0)
 
 - Set **Chat** or **Terminal** as the default for new agents from the pane header or agent launcher. The choice is saved across restarts and applies to the integrated **+** menu, agent shortcuts, and bare commands with the optional shell hook. Open sessions stay as they are.

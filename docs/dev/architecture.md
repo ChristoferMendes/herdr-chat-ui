@@ -188,8 +188,11 @@ Each change is recorded under `data/herdr-chat/` in the app home, so
   `chat-agents`, or `chat-side` where it's `sheet-side`'s agents part (what it
   showed is kept in the block's `props.replaces`),
   its root `terminal_menu` is `chat-menu`, and its `floating` list gets an
-  empty `new-chat` block. A slot another plugin holds is left to it unless
-  `--take-agents-slot` / `--take-menu`;
+  empty `new-chat` block. An active tab frame with a standard header (or no
+  header) gets `personal-chat-pane`, even for single-pane tabs. The header
+  records what it replaced so uninstall can put it back. Custom header mods
+  stay in place. An agents or menu slot another plugin holds is left to it
+  unless `--take-agents-slot` / `--take-menu`;
 - `keys.ts`: the global keys in Herdr's `keys.json`, the file rewritten only
   if unchanged since it was read;
 - `file.ts`: how `layout.ts` and `keys.ts` replace a file whole: a copy
